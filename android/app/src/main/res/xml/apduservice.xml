@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/emv_hce_service_desc"
+    android:requireDeviceUnlock="false">
+
+    <aid-group android:category="payment" android:description="@string/emv_aid_group_desc">
+        <!-- EMV Payment System Environment -->
+        <aid-filter android:name="325041592E5359532E4444463031" />
+        <!-- Visa -->
+        <aid-filter android:name="A0000000031010" />
+        <!-- MasterCard -->
+        <aid-filter android:name="A0000000041010" />
+        <!-- American Express -->
+        <aid-filter android:name="A000000025" />
+        <!-- Generic EMV -->
+        <aid-filter android:name="A0000000030000" />
+        <!-- Discover -->
+        <aid-filter android:name="A0000001523010" />
+        <!-- JCB -->
+        <aid-filter android:name="A0000000651010" />
+    </aid-group>
+</host-apdu-service>

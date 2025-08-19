@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "772306798737",
+    "project_id": "poscommandreader",
+    "storage_bucket": "poscommandreader.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:772306798737:android:34dca82cf0317d5bca5730",
+        "android_client_info": {
+          "package_name": "com.example.pos_command_reader"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVnRg-yDWuVnXApIgEt1HEOaWRYjzN3f0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

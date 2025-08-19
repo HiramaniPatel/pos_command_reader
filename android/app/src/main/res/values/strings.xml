@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EMV Card Simulator</string>
+    <string name="emv_hce_service_desc">EMV Card Simulation Service</string>
+    <string name="emv_aid_group_desc">EMV Payment Applications</string>
+</resources>
