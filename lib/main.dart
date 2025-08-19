@@ -1,7 +1,4 @@
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:pos_command_reader/firebase_options.dart';
-import 'package:pos_command_reader/services/Firebase_logging_service.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,12 +7,6 @@ import 'services/storage_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-
-  await FirebaseLoggingService.initialize();
 
   // Initialize storage service
   final prefs = await SharedPreferences.getInstance();

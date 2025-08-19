@@ -26,12 +26,6 @@ class EMVHCEService : HostApduService() {
         private val currentResponse = AtomicReference<String>("6A82")
         private val responseLatch = AtomicReference<CountDownLatch?>(null)
 
-        private var totalCommandsProcessed = 0
-        private var averageResponseTime = 0L
-        private var fastestResponse = Long.MAX_VALUE
-        private var slowestResponse = 0L
-        private val responseTimeSamples = mutableListOf<Long>()
-
         // Enhanced transaction state tracking
         private var transactionActive = false
         private var ppseResponded = false
@@ -93,10 +87,6 @@ class EMVHCEService : HostApduService() {
         private var stabilityTimer: Timer? = null
         private const val CONNECTION_TIMEOUT = 30000L
         private const val HEARTBEAT_INTERVAL = 1000L
-
-        private var isLoggingEnabled = false
-        private var currentSessionId: String? = null
-        private var currentCardType: String? = null
 
         private val AMOUNT_TEMPLATES = mapOf(
             "0.01" to "000000000001",    // $0.01
@@ -1380,121 +1370,6 @@ class EMVHCEService : HostApduService() {
             // This matches the pattern from your debug logs
             return "E31CBA8EDAA4330D50EB91158117D434096D4ECC5102710F0C03802DD1CC2ECE705E722F9B52FA69E63E1CAF6779CB620CB1000003010001"
         }
-
-        private fun updatePerformanceMetrics(processingTime: Long) {
-            totalCommandsProcessed++
-            responseTimeSamples.add(processingTime)
-
-            // Keep only last 100 samples for average calculation
-            if (responseTimeSamples.size > 100) {
-                responseTimeSamples.removeAt(0)
-            }
-
-            averageResponseTime = responseTimeSamples.average().toLong()
-            fastestResponse = minOf(fastestResponse, processingTime)
-            slowestResponse = maxOf(slowestResponse, processingTime)
-
-            // Log performance every 50 commands
-            if (totalCommandsProcessed % 50 == 0) {
-                Log.d(TAG, "📊 Performance Stats:")
-                Log.d(TAG, "📊 Total Commands: $totalCommandsProcessed")
-                Log.d(TAG, "📊 Average Response: ${averageResponseTime}ms")
-                Log.d(TAG, "📊 Fastest Response: ${fastestResponse}ms")
-                Log.d(TAG, "📊 Slowest Response: ${slowestResponse}ms")
-            }
-        }
-
-        // ADD: Get performance metadata for Firebase
-        fun getPerformanceMetadata(): Map<String, Any> {
-            return mapOf(
-                "totalCommandsProcessed" to totalCommandsProcessed,
-                "averageResponseTimeMs" to averageResponseTime,
-                "fastestResponseMs" to fastestResponse,
-                "slowestResponseMs" to slowestResponse,
-                "cardType" to (detectedCardType ?: "UNKNOWN"),
-                "cacheSize" to responseCache.size,
-                "sessionUptime" to (System.currentTimeMillis() - lastCommandTime),
-                "deactivationProtectionActive" to preventDeactivation,
-                "transactionMode" to isTransactionMode,
-                "dynamicMode" to dynamicTransactionMode
-            )
-        }
-
-        private val COMMAND_PATTERNS = mapOf(
-            "PPSE" to Regex("00A404.*325041592E5359532E444446303100"),
-            "VISA_AID" to Regex("00A40400.*A00000000310"),
-            "MASTERCARD_AID" to Regex("00A40400.*A000000004"),
-            "RUPAY_AID" to Regex("00A40400.*A000000524"),
-            "GPO" to Regex("80A8.*"),
-            "READ_RECORD" to Regex("00B2.*"),
-            "GENERATE_AC" to Regex("80AE.*"),
-            "VISA_CRITICAL" to Regex("00B2030C00") // Your critical VISA command
-        )
-
-        private fun classifyCommandUltraFast(command: String): String {
-            // Direct pattern matching for speed
-            return when {
-                command.length == 10 && command == "00B2030C00" -> "VISA_CRITICAL"
-                command.startsWith("00A404") && command.contains("325041592E5359532E444446303100") -> "PPSE"
-                command.startsWith("00A40400") && command.contains("A00000000310") -> "VISA_AID"
-                command.startsWith("00A40400") && command.contains("A000000004") -> "MASTERCARD_AID"
-                command.startsWith("00A40400") && command.contains("A000000524") -> "RUPAY_AID"
-                command.startsWith("80A8") -> "GPO"
-                command.startsWith("00B2") -> "READ_RECORD"
-                command.startsWith("80AE") -> "GENERATE_AC"
-                else -> "UNKNOWN"
-            }
-        }
-
-        fun enableLogging(sessionId: String, cardType: String) {
-            isLoggingEnabled = true
-            currentSessionId = sessionId
-            currentCardType = cardType
-            Log.d(TAG, "📝 Native logging enabled: $sessionId for $cardType")
-        }
-
-        // NEW: Disable logging
-        fun disableLogging() {
-            isLoggingEnabled = false
-            currentSessionId = null
-            currentCardType = null
-            Log.d(TAG, "📝 Native logging disabled")
-        }
-
-        // NEW: Send log entry to Flutter
-        private fun sendLogToFlutter(
-            commandHex: String,
-            responseHex: String,
-            commandDescription: String,
-            isMatched: Boolean,
-            processingTimeMs: Long,
-            errorMessage: String? = null
-        ) {
-            if (!isLoggingEnabled || methodChannel == null) return
-
-            try {
-                Handler(Looper.getMainLooper()).post {
-                    try {
-                        methodChannel?.invokeMethod("onPOSLogEntry", mapOf(
-                            "sessionId" to currentSessionId,
-                            "cardType" to currentCardType,
-                            "commandHex" to commandHex,
-                            "responseHex" to responseHex,
-                            "commandDescription" to commandDescription,
-                            "isMatched" to isMatched,
-                            "processingTimeMs" to processingTimeMs,
-                            "errorMessage" to errorMessage,
-                            "timestamp" to System.currentTimeMillis()
-                        ))
-                        Log.d(TAG, "📝 Log sent to Flutter: $commandDescription")
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error sending log to Flutter: $e")
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in sendLogToFlutter: $e")
-            }
-        }
     }
 
     override fun processCommandApdu(commandApdu: ByteArray?, extras: Bundle?): ByteArray {
@@ -1504,8 +1379,6 @@ class EMVHCEService : HostApduService() {
         commandApdu?.let { apdu ->
             val hexCommand = bytesToHex(apdu)
             val processingStartTime = System.currentTimeMillis()
-
-            val commandType = classifyCommandUltraFast(hexCommand)
 
             // Enable connection stability on first command
             if (!connectionStabilityMode && commandSequence == 0) {
@@ -1530,19 +1403,6 @@ class EMVHCEService : HostApduService() {
                 }
             }
 
-            if (hexCommand == "00B2030C00") {
-                val response = responseCache["00B2030C00"]
-                if (response != null) {
-                    val processingTime = System.currentTimeMillis() - processingStartTime
-                    updatePerformanceMetrics(processingTime)
-                    Log.d(TAG, "🎯 CRITICAL VISA (cached): ${response.length / 2} bytes (${processingTime}ms)")
-
-                    // Notify Flutter with enhanced metadata
-                    notifyFlutterCommandProcessed(hexCommand, response, commandType, processingTime, true)
-                    return hexToBytes(response)
-                }
-            }
-
             // Existing transaction logging (unchanged)
             if (isTransactionMode) {
                 Log.d(TAG, "🏦 TXN[${currentTransactionId}] Processing with stability...")
@@ -1552,164 +1412,55 @@ class EMVHCEService : HostApduService() {
             transactionActive = true
 
             // SPEED OPTIMIZATION: Check cache FIRST
-            val cachedResponse = when (commandType) {
-                "VISA_CRITICAL" -> responseCache["00B2030C00"]
-                "PPSE" -> responseCache[hexCommand]
-                "VISA_AID", "MASTERCARD_AID", "RUPAY_AID" -> responseCache[hexCommand]
-                "GPO" -> responseCache["GPO_PATTERN"] ?: responseCache["80A8"]
-                "READ_RECORD" -> findReadRecordResponse(hexCommand)
-                "GENERATE_AC" -> responseCache[hexCommand.substring(0, minOf(8, hexCommand.length))]
-                else -> responseCache[hexCommand]
-            }
+            val cachedResponse = responseCache[hexCommand]
             if (cachedResponse != null) {
-                val processingTime = System.currentTimeMillis() - processingStartTime
-                updatePerformanceMetrics(processingTime)
-
                 updateTransactionState(hexCommand)
+                val processingTime = System.currentTimeMillis() - processingStartTime
 
+                // Check for transaction completion
                 if (connectionStabilityMode) {
                     checkTransactionCompletion()
                 }
 
+                // Existing transaction command logging (unchanged)
                 if (isTransactionMode) {
                     logTransactionCommand(hexCommand, cachedResponse, processingTime)
                 }
 
-                // Notify Flutter with enhanced metadata
-                sendLogToFlutter(
-                    commandHex = hexCommand,
-                    responseHex = cachedResponse,
-                    commandDescription = getCommandDescription(hexCommand),
-                    isMatched = true,
-                    processingTimeMs = processingTime
-                )
-
-                Log.d(TAG, "📤 $commandType (cached): ${cachedResponse.substring(0, 10)}... (${processingTime}ms)")
+                Log.d(TAG, "📤 Direct: ${cachedResponse.substring(0, 10)}... (${processingTime}ms)")
                 return hexToBytes(cachedResponse)
             }
 
-            when (commandType) {
-                "GENERATE_AC" -> {
-                    if (detectedCardType == "MASTERCARD") {
-                        val response = handleGenerateACPatternEnhanced(hexCommand, startTime)
-                        val processingTime = System.currentTimeMillis() - processingStartTime
-                        updatePerformanceMetrics(processingTime)
-                        notifyFlutterCommandProcessed(hexCommand, bytesToHex(response), commandType, processingTime, true)
-                        return response
-                    }
-                }
-                "VISA_AID", "MASTERCARD_AID", "RUPAY_AID" -> {
-                    if (isAIDCommand(hexCommand)) {
-                        val response = handleAIDCommand(hexCommand, startTime)
-                        val processingTime = System.currentTimeMillis() - processingStartTime
-                        updatePerformanceMetrics(processingTime)
-                        notifyFlutterCommandProcessed(hexCommand, bytesToHex(response), commandType, processingTime, bytesToHex(response) != "6A82")
-                        return response
-                    }
-                }
-                "GPO" -> {
-                    if (isGPOCommand(hexCommand)) {
-                        val response = handleGPOCommand(hexCommand, startTime)
-                        val processingTime = System.currentTimeMillis() - processingStartTime
-                        updatePerformanceMetrics(processingTime)
-                        notifyFlutterCommandProcessed(hexCommand, bytesToHex(response), commandType, processingTime, bytesToHex(response) != "6A82")
-                        return response
-                    }
-                }
+
+            if (hexCommand.startsWith("80AE") && detectedCardType == "MASTERCARD") {
+                return handleGenerateACPatternEnhanced(hexCommand, startTime)
             }
 
             if (hexCommand.startsWith("80AE") && detectedCardType == "MASTERCARD") {
-                val result = handleGenerateACPatternEnhanced(hexCommand, startTime)
-                val processingTime = System.currentTimeMillis() - processingStartTime
-                val responseHex = bytesToHex(result)
-
-                // NEW: Send log to Flutter
-                sendLogToFlutter(
-                    commandHex = hexCommand,
-                    responseHex = responseHex,
-                    commandDescription = "🔍 MasterCard GENERATE AC → Cryptogram",
-                    isMatched = responseHex.endsWith("9000"),
-                    processingTimeMs = processingTime
-                )
-
-                return result
+                return handleGenerateAC(hexCommand, startTime)
             }
-
 
             // Handle AID commands with filtering (only if not cached)
             if (isAIDCommand(hexCommand)) {
-                val result = handleAIDCommand(hexCommand, startTime)
-                val processingTime = System.currentTimeMillis() - processingStartTime
-                val responseHex = bytesToHex(result)
-                val isSuccess = responseHex.endsWith("9000")
-
-                // NEW: Send log to Flutter
-                sendLogToFlutter(
-                    commandHex = hexCommand,
-                    responseHex = responseHex,
-                    commandDescription = if (isSuccess) "✅ AID Selection → Application Selected" else "❌ AID Selection → Rejected",
-                    isMatched = isSuccess,
-                    processingTimeMs = processingTime
-                )
-
-                return result
+                return handleAIDCommand(hexCommand, startTime)
             }
 
             // Enhanced GPO handling with fallback support
             if (isGPOCommand(hexCommand)) {
-                val result = handleGPOCommand(hexCommand, startTime)
-                val processingTime = System.currentTimeMillis() - processingStartTime
-                val responseHex = bytesToHex(result)
-                val isSuccess = responseHex.endsWith("9000")
-
-                // NEW: Send log to Flutter
-                sendLogToFlutter(
-                    commandHex = hexCommand,
-                    responseHex = responseHex,
-                    commandDescription = if (isSuccess) "🔄 GPO → Processing Options" else "❌ GPO → Failed",
-                    isMatched = isSuccess,
-                    processingTimeMs = processingTime
-                )
-
-                return result
+                return handleGPOCommand(hexCommand, startTime)
             }
 
             // READ_RECORD pattern matching
             if (hexCommand.startsWith("00B2")) {
                 val readRecordResponse = findReadRecordResponse(hexCommand)
                 if (readRecordResponse != null) {
-                    val processingTime = System.currentTimeMillis() - processingStartTime
-
-                    if (hexCommand == "00B2030C00") {
-                        Log.d(TAG, "🎯 VISA Required Command: Pattern match (${processingTime}ms)")
-                    }
-
-                    // NEW: Send log to Flutter
-                    sendLogToFlutter(
-                        commandHex = hexCommand,
-                        responseHex = readRecordResponse,
-                        commandDescription = if (hexCommand == "00B2030C00") "🎯 CRITICAL VISA Command (00B2030C00)" else "📖 READ RECORD → Application Data",
-                        isMatched = true,
-                        processingTimeMs = processingTime
-                    )
-
-                    Log.d(TAG, "🔤 READ_RECORD: ${readRecordResponse.substring(0, 10)}...")
+                    Log.d(TAG, "📤 READ_RECORD: ${readRecordResponse.substring(0, 10)}...")
                     return hexToBytes(readRecordResponse)
                 }
             }
-
-
             val response = hexToBytes("6A82") // This would be your actual response
             val processingTime = System.currentTimeMillis() - processingStartTime
 
-            sendLogToFlutter(
-                commandHex = hexCommand,
-                responseHex = "6A82",
-                commandDescription = "❓ Unknown Command → Application Not Found",
-                isMatched = false,
-                processingTimeMs = processingTime,
-                errorMessage = "Command not recognized in cache"
-            )
             if (isTransactionMode) {
                 logTransactionCommand(hexCommand, bytesToHex(response), processingTime)
             }
@@ -1719,107 +1470,7 @@ class EMVHCEService : HostApduService() {
             return hexToBytes("6A82")
         }
 
-        sendLogToFlutter(
-            commandHex = "",
-            responseHex = "6E00",
-            commandDescription = "❌ Invalid APDU → No Command",
-            isMatched = false,
-            processingTimeMs = System.currentTimeMillis() - startTime,
-            errorMessage = "No command APDU received"
-        )
-
         return hexToBytes("6E00")
-    }
-
-    private fun getCommandDescription(hexCommand: String): String {
-        return when {
-            hexCommand.startsWith("00A404") && hexCommand.contains("325041592E5359532E444446303100") -> "✅ PPSE → Payment Systems Available"
-            hexCommand.startsWith("00A40400") -> "✅ AID Selection → Application Selected"
-            hexCommand.startsWith("80A8") -> "🔄 GPO → Processing Options"
-            hexCommand.startsWith("00B2030C00") -> "🎯 CRITICAL VISA Command (00B2030C00)"
-            hexCommand.startsWith("00B2") -> "📖 READ RECORD → Application Data"
-            hexCommand.startsWith("80AE") -> "🔍 GENERATE AC → Cryptogram"
-            else -> "✅ Cached Response"
-        }
-    }
-
-    private fun notifyFlutterCommandProcessed(
-        command: String,
-        response: String,
-        commandType: String,
-        processingTime: Long,
-        isMatched: Boolean
-    ) {
-        try {
-            Handler(Looper.getMainLooper()).post {
-                methodChannel?.invokeMethod("onCommandProcessed", mapOf(
-                    "command" to command,
-                    "response" to response,
-                    "commandType" to commandType,
-                    "processingTimeMs" to processingTime,
-                    "isMatched" to isMatched,
-                    "cardType" to (detectedCardType ?: "UNKNOWN"),
-                    "timestamp" to System.currentTimeMillis(),
-                    "sessionMetadata" to getPerformanceMetadata()
-                ))
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error notifying Flutter: $e")
-        }
-    }
-
-    private fun findReadRecordResponse(hexCommand: String): String? {
-        // Direct lookup first (fastest)
-        responseCache[hexCommand]?.let { return it }
-
-        // Pattern-based lookup for READ RECORD variations
-        if (hexCommand.startsWith("00B2")) {
-            val patternVariations = listOf(
-                hexCommand,
-                hexCommand.substring(0, 8) + "00",
-                hexCommand.substring(0, 10)
-            )
-
-            for (pattern in patternVariations) {
-                responseCache[pattern]?.let { return it }
-            }
-        }
-
-        return null
-    }
-
-    private fun logTransactionCommand(command: String, response: String, processingTime: Long) {
-        if (!isTransactionMode) return
-
-        val commandType = classifyCommandUltraFast(command)
-        val commandData = mapOf(
-            "command" to command,
-            "response" to response,
-            "type" to commandType,
-            "timestamp" to System.currentTimeMillis(),
-            "processingTime" to processingTime,
-            "sequence" to (transactionCommands.size + 1),
-            "cardType" to (detectedCardType ?: "UNKNOWN"),
-            "responseLength" to (response.length / 2),
-            "commandLength" to (command.length / 2),
-            "sessionMetadata" to getPerformanceMetadata()
-        )
-
-        transactionCommands.add(commandData)
-
-        Log.d(TAG, "🦊 CMD #${transactionCommands.size}: $commandType (${processingTime}ms)")
-
-        // Check if this completes expected flow
-        checkTransactionProgress(commandType)
-
-        // Notify Flutter with enhanced transaction data
-        Handler(Looper.getMainLooper()).post {
-            try {
-                methodChannel?.invokeMethod("onTransactionCommandLogged", commandData)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error notifying Flutter about transaction command: $e")
-            }
-        }
     }
 
     private fun handleGenerateACPatternEnhanced(hexCommand: String, startTime: Long): ByteArray {
@@ -1956,6 +1607,22 @@ class EMVHCEService : HostApduService() {
                 Log.d(TAG, "✅ GPO responded")
             }
         }
+    }
+
+    private fun findReadRecordResponse(hexCommand: String): String? {
+        responseCache[hexCommand]?.let { return it }
+
+        val patternVariations = listOf(
+            hexCommand,
+            hexCommand.substring(0, 8) + "00",
+            hexCommand.substring(0, 10)
+        )
+
+        for (pattern in patternVariations) {
+            responseCache[pattern]?.let { return it }
+        }
+
+        return null
     }
 
     // NUCLEAR OPTION: Complete onDeactivated override with maximum protection

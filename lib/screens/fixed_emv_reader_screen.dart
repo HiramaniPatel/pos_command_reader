@@ -4,8 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:nfc_manager/nfc_manager.dart';
 import 'package:nfc_manager/platform_tags.dart';
-import 'package:pos_command_reader/models/emv_logging_models.dart';
-import 'package:pos_command_reader/services/Firebase_logging_service.dart';
 import 'package:pos_command_reader/services/apdu_service.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 
@@ -92,24 +90,14 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
   // APDU Commands
   static const String PPSE_COMMAND = '00A404000E325041592E5359532E4444463031';
 
-  String? _currentSessionId;
-  DateTime? _sessionStartTime;
-  int _commandSequence = 0;
-
   @override
   void initState() {
     super.initState();
     _initializeAndStartScanning();
-
-    FirebaseLoggingService.initialize();
   }
 
   @override
   void dispose() {
-    if (_currentSessionId != null) {
-      FirebaseLoggingService.forceSaveCurrentSessions();
-    }
-
     _scrollController.dispose();
     super.dispose();
   }
@@ -193,22 +181,16 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
 
   Future<void> _executeDynamicEMVSequence(IsoDep isoDep) async {
     final Map<String, String> successfulResponses = {};
-    String? smartDetectedAmount;
-
-    // START: Firebase logging session
-    _currentSessionId =
-        FirebaseLoggingService.startEMVReadingSession('UNKNOWN');
-    _sessionStartTime = DateTime.now();
-    _commandSequence = 0;
+    String? smartDetectedAmount; // For smart GPO generation
 
     try {
-      // Phase 1: SELECT PPSE (KEEP YOUR EXISTING CODE + ADD LOGGING)
+      // Phase 1: SELECT PPSE (unchanged)
       debugPrint('=== PHASE 1: SELECT PPSE ===');
       setState(() {
         _statusMessage = 'Phase 1: Selecting Payment System Environment...';
       });
 
-      final ppseResult = await _sendAPDUCommandWithLogging(
+      final ppseResult = await _sendAPDUCommand(
         isoDep: isoDep,
         commandName: 'PPSE',
         commandHex: PPSE_COMMAND,
@@ -217,24 +199,26 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
 
       if (ppseResult['status'] == 'Success') {
         successfulResponses['PPSE'] = ppseResult['responseHex']!;
+
+        // Detect card type from PPSE response
         _detectedCardType = _detectCardTypeFromPPSE(ppseResult['responseHex']!);
         _isRupayCard = _detectedCardType == 'RUPAY';
         _isMasterCard = _detectedCardType == 'MASTERCARD';
 
-        // Update session with detected card type
-        FirebaseLoggingService.updateEMVSessionMetadata({
-          'detectedCardType': _detectedCardType,
-          'phase': 'PPSE_COMPLETED',
-        });
-
         debugPrint('=== CARD TYPE DETECTED: $_detectedCardType ===');
+
+        // For VISA cards, prepare for smart amount detection
+        if (_detectedCardType == 'VISA') {
+          debugPrint(
+              '🎯 VISA card detected - Smart POS matching will be enabled');
+        }
       } else {
         throw Exception('PPSE selection failed: ${ppseResult['status']}');
       }
 
       await Future.delayed(const Duration(milliseconds: 200));
 
-      // Phase 2: AID Selection (KEEP YOUR EXISTING CODE + ADD LOGGING)
+      // Phase 2: AID Selection (unchanged for RuPay/MasterCard)
       debugPrint('=== PHASE 2: AID SELECTION ===');
       setState(() {
         _statusMessage = _isRupayCard
@@ -245,19 +229,28 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       });
 
       final aidResult = _detectedCardType == 'RUPAY'
-          ? await _performRupayAIDSelectionWithLogging(isoDep)
+          ? await _performRupayAIDSelection(isoDep)
           : _detectedCardType == 'MASTERCARD'
-              ? await _performMasterCardAIDSelectionWithLogging(isoDep)
-              : await _performVisaAIDSelectionWithLogging(isoDep);
+              ? await _performMasterCardAIDSelection(isoDep)
+              : await _performVisaAIDSelection(isoDep);
 
       if (aidResult['status'] == 'Success') {
         successfulResponses['AID'] = aidResult['responseHex']!;
-        // Your existing AID processing code...
 
-        FirebaseLoggingService.updateEMVSessionMetadata({
-          'aidSelected': aidResult['aid'],
-          'phase': 'AID_COMPLETED',
-        });
+        if (_isRupayCard) {
+          _rupayAID = aidResult['aid'];
+          _detectedCardBrand = 'RuPay';
+          debugPrint('✅ RuPay AID selected: $_rupayAID');
+        } else if (_isMasterCard) {
+          _detectedAID = aidResult['aid'];
+          _detectedCardBrand = 'MasterCard';
+          debugPrint('✅ MasterCard AID selected: $_detectedAID');
+        } else {
+          _detectedAID = aidResult['aid'];
+          _detectedCardBrand = 'Visa';
+          debugPrint(
+              '✅ Visa AID selected for smart POS interaction: $_detectedAID');
+        }
       } else {
         throw Exception(
             'AID selection failed: ${aidResult['status']} - ${aidResult['error']}');
@@ -265,7 +258,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
 
       await Future.delayed(const Duration(milliseconds: 200));
 
-      // Phase 3: Smart Dynamic GPO (KEEP YOUR EXISTING CODE + ADD LOGGING)
+      // Phase 3: Smart Dynamic GPO
       debugPrint('=== PHASE 3: SMART DYNAMIC GPO GENERATION ===');
       setState(() {
         _statusMessage = _isRupayCard
@@ -276,40 +269,35 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       });
 
       final gpoResult = _detectedCardType == 'RUPAY'
-          ? await _performDynamicRupayGPOWithLogging(
-              isoDep, aidResult['responseHex'])
+          ? await _performDynamicRupayGPO(isoDep, aidResult['responseHex'])
           : _detectedCardType == 'MASTERCARD'
-              ? await _performDynamicMasterCardGPOWithLogging(
+              ? await _performDynamicMasterCardGPO(
                   isoDep, aidResult['responseHex'])
-              : await _performDynamicGPOWithLogging(
+              : await _performDynamicGPO(
                   isoDep, aidResult['responseHex'], smartDetectedAmount);
 
       if (gpoResult['status'] == 'Success' &&
           gpoResult['responseHex'] != null) {
         successfulResponses['GPO'] = gpoResult['responseHex']!;
-        FirebaseLoggingService.updateEMVSessionMetadata({
-          'gpoGenerated': true,
-          'phase': 'GPO_COMPLETED',
-        });
         debugPrint('✅ Smart GPO successful for $_detectedCardType');
       } else {
         debugPrint(
             '⚠️ GPO failed for $_detectedCardType: ${gpoResult['status']}');
+        // Continue even if GPO fails - we can still try READ RECORD
       }
 
       await Future.delayed(const Duration(milliseconds: 200));
 
-      // Phase 4: Enhanced READ RECORD (KEEP YOUR EXISTING CODE + ADD LOGGING)
+      // Phase 4: Enhanced READ RECORD (unchanged)
       debugPrint('=== PHASE 4: ENHANCED READ RECORD OPERATIONS ===');
       setState(() {
         _statusMessage = 'Phase 4: Reading application data records...';
       });
 
-      final readRecordResults =
-          await _performEnhancedReadRecordsWithLogging(isoDep);
+      final readRecordResults = await _performEnhancedReadRecords(isoDep);
       successfulResponses.addAll(readRecordResults);
 
-      // Phase 5: MasterCard Advanced Commands (KEEP YOUR EXISTING CODE + ADD LOGGING)
+      // Phase 5: MasterCard Advanced Commands (unchanged - keep your working code)
       if (_isMasterCard) {
         debugPrint('=== PHASE 5: MASTERCARD EXACT GENERATE AC READING ===');
         setState(() {
@@ -317,8 +305,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
               'Phase 5: Reading exact MasterCard GENERATE AC responses...';
         });
 
-        final exactACResults =
-            await _performMasterCardAdvancedCommandsWithLogging(isoDep);
+        final exactACResults = await _performMasterCardAdvancedCommands(isoDep);
         successfulResponses.addAll(exactACResults);
 
         if (exactACResults.isNotEmpty) {
@@ -330,7 +317,6 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         }
       }
 
-      // Phase 6: Store results (KEEP YOUR EXISTING CODE + ADD LOGGING)
       debugPrint('=== PHASE 6: STORING SMART RESULTS ===');
       setState(() {
         _statusMessage =
@@ -339,21 +325,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
 
       if (successfulResponses.isNotEmpty) {
         await _storeAndNavigateWithCardType(
-          successfulResponses,
-          _detectedCardType ?? 'UNKNOWN',
-        );
-
-        // END: Firebase logging session with SUCCESS
-        await FirebaseLoggingService.endEMVReadingSession(
-          cardType: _detectedCardType ?? 'UNKNOWN',
-          status: EMVReadingStatus.success,
-          metadata: {
-            'totalResponsesStored': successfulResponses.length,
-            'completedPhases': ['PPSE', 'AID', 'GPO', 'READ_RECORD'],
-            'sessionDuration':
-                DateTime.now().difference(_sessionStartTime!).inMilliseconds,
-          },
-        );
+            successfulResponses, _detectedCardType ?? 'UNKNOWN');
       } else {
         throw Exception('No successful responses to store');
       }
@@ -366,495 +338,12 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         _isScanning = false;
       });
 
-      // END: Firebase logging session with ERROR
-      await FirebaseLoggingService.endEMVReadingSession(
-        cardType: _detectedCardType ?? 'UNKNOWN',
-        status: EMVReadingStatus.failed,
-        errorMessage: e.toString(),
-        metadata: {
-          'failedAtPhase': _getFailedPhase(e.toString()),
-          'partialResponsesStored': successfulResponses.length,
-          'sessionDuration': _sessionStartTime != null
-              ? DateTime.now().difference(_sessionStartTime!).inMilliseconds
-              : 0,
-        },
-      );
-
       // Still try to store whatever we got
       if (successfulResponses.isNotEmpty) {
         await _storeAndNavigateWithCardType(
-          successfulResponses,
-          _detectedCardType ?? 'UNKNOWN',
-        );
+            successfulResponses, _detectedCardType ?? 'UNKNOWN');
       }
     }
-  }
-
-  Future<Map<String, dynamic>> _sendAPDUCommandWithLogging({
-    required IsoDep isoDep,
-    required String commandName,
-    required String commandHex,
-    required String description,
-    Map<String, dynamic>? metadata,
-    String? forceStatus,
-  }) async {
-    final startTime = DateTime.now();
-    _commandSequence++;
-
-    // Log command start
-    debugPrint(
-        '🔵 [$_commandSequence] Sending $commandName: ${commandHex.substring(0, math.min(20, commandHex.length))}...');
-
-    if (forceStatus != null) {
-      // Handle forced status (skipped/failed commands)
-      final processingTime = DateTime.now().difference(startTime);
-
-      await FirebaseLoggingService.logAPDUCommand(
-        commandName: commandName,
-        commandHex: commandHex,
-        timestamp: startTime,
-        processingTime: processingTime,
-        status: forceStatus == 'Success'
-            ? APDUStatus.success
-            : forceStatus == 'Skipped'
-                ? APDUStatus.skipped
-                : APDUStatus.failed,
-        errorMessage: forceStatus != 'Success' ? 'Command $forceStatus' : null,
-        metadata: {
-          ...?metadata,
-          'commandSequence': _commandSequence,
-          'forced': true,
-          'sessionId': _currentSessionId,
-        },
-        description: description,
-      );
-
-      setState(() {
-        _totalCommands++;
-        if (forceStatus == 'Skipped') _skippedCommands++;
-        if (forceStatus == 'Failed') _failedCommands++;
-
-        _transactions.add(
-          APDUTransaction(
-            commandName: commandName,
-            commandHex: commandHex,
-            timestamp: startTime,
-            status: forceStatus,
-            description: description,
-            metadata: metadata,
-          ),
-        );
-      });
-
-      return {'status': forceStatus};
-    }
-
-    try {
-      debugPrint('📤 Sending $commandName command: $commandHex');
-      setState(() {
-        _totalCommands++;
-      });
-
-      final command = _hexToBytes(commandHex);
-      final response = await isoDep.transceive(data: command);
-      final responseHex = _bytesToHex(response);
-      final processingTime = DateTime.now().difference(startTime);
-
-      debugPrint(
-          '📥 $commandName response: $responseHex (${processingTime.inMilliseconds}ms)');
-
-      String status = 'Failed';
-      String statusDescription = '';
-      String? statusWord;
-
-      if (response.length >= 2) {
-        final sw1 = response[response.length - 2];
-        final sw2 = response[response.length - 1];
-        statusWord =
-            '${sw1.toRadixString(16).padLeft(2, '0')}${sw2.toRadixString(16).padLeft(2, '0')}'
-                .toUpperCase();
-
-        if (sw1 == 0x90 && sw2 == 0x00) {
-          status = 'Success';
-          statusDescription = 'Success (9000)';
-        } else if (sw1 == 0x61) {
-          status = 'Success';
-          statusDescription = 'Success with more data available ($statusWord)';
-        } else if (sw1 == 0x62 || sw1 == 0x63) {
-          status = 'Success';
-          statusDescription = 'Warning status ($statusWord)';
-        } else {
-          status = 'Failed';
-          statusDescription = 'Error status ($statusWord)';
-        }
-      }
-
-      // Log to Firebase
-      await FirebaseLoggingService.logAPDUCommand(
-        commandName: commandName,
-        commandHex: commandHex,
-        responseHex: responseHex,
-        timestamp: startTime,
-        processingTime: processingTime,
-        status: status == 'Success' ? APDUStatus.success : APDUStatus.failed,
-        statusWord: statusWord,
-        metadata: {
-          ...?metadata,
-          'commandSequence': _commandSequence,
-          'statusDescription': statusDescription,
-          'responseLength': response.length,
-          'sessionId': _currentSessionId,
-          'cardType': _detectedCardType,
-        },
-        description: description,
-      );
-
-      setState(() {
-        _transactions.add(
-          APDUTransaction(
-            commandName: commandName,
-            commandHex: commandHex,
-            responseHex: responseHex,
-            timestamp: startTime,
-            status: status,
-            description: description,
-            metadata: {
-              ...?metadata,
-              'statusWord': statusWord,
-              'statusDescription': statusDescription,
-              'processingTimeMs': processingTime.inMilliseconds,
-              'responseLength': response.length,
-            },
-          ),
-        );
-
-        if (status == 'Success') {
-          _successfulCommands++;
-        } else {
-          _failedCommands++;
-        }
-      });
-
-      return {
-        'status': status,
-        'responseHex': responseHex,
-        'statusWord': statusWord,
-      };
-    } catch (e) {
-      debugPrint('❌ Error sending $commandName command: $e');
-      final processingTime = DateTime.now().difference(startTime);
-
-      // Log error to Firebase
-      await FirebaseLoggingService.logAPDUCommand(
-        commandName: commandName,
-        commandHex: commandHex,
-        timestamp: startTime,
-        processingTime: processingTime,
-        status: APDUStatus.failed,
-        errorMessage: e.toString(),
-        metadata: {
-          ...?metadata,
-          'commandSequence': _commandSequence,
-          'sessionId': _currentSessionId,
-          'cardType': _detectedCardType,
-        },
-        description: description,
-      );
-
-      setState(() {
-        _transactions.add(
-          APDUTransaction(
-            commandName: commandName,
-            commandHex: commandHex,
-            timestamp: startTime,
-            errorMessage: e.toString(),
-            status: 'Failed',
-            description: description,
-            metadata: {
-              ...?metadata,
-              'processingTimeMs': processingTime.inMilliseconds,
-              'error': e.toString(),
-            },
-          ),
-        );
-        _failedCommands++;
-      });
-
-      return {'status': 'Failed', 'error': e.toString()};
-    }
-  }
-
-  Future<Map<String, dynamic>> _performVisaAIDSelectionWithLogging(
-      IsoDep isoDep) async {
-    try {
-      const defaultVisaAID = 'A0000000031010';
-      const aidLengthHex = '07';
-      const selectAIDCommand = '00A40400${aidLengthHex}$defaultVisaAID';
-
-      debugPrint('Selecting Visa AID: $defaultVisaAID');
-
-      final result = await _sendAPDUCommandWithLogging(
-        isoDep: isoDep,
-        commandName: 'AID',
-        commandHex: selectAIDCommand,
-        description: 'SELECT Visa Application ($defaultVisaAID)',
-        metadata: {
-          'aid': defaultVisaAID,
-          'brand': 'Visa',
-          'type': 'Visa AID Selection',
-        },
-      );
-
-      if (result['status'] == 'Success') {
-        result['aid'] = defaultVisaAID;
-        result['brand'] = 'Visa';
-      }
-
-      return result;
-    } catch (e) {
-      debugPrint('Visa AID selection failed: $e');
-      return await _sendAPDUCommandWithLogging(
-        isoDep: isoDep,
-        commandName: 'AID',
-        commandHex: '',
-        description: 'Visa AID Selection failed: $e',
-        forceStatus: 'Failed',
-      );
-    }
-  }
-
-  Future<Map<String, dynamic>> _performRupayAIDSelectionWithLogging(
-      IsoDep isoDep) async {
-    debugPrint('=== PERFORMING RUPAY AID SELECTION WITH LOGGING ===');
-
-    String? detectedAID = _extractAIDFromPPSEResponse();
-
-    if (detectedAID != null && detectedAID.startsWith('A000000524')) {
-      debugPrint('🎯 Using detected RuPay AID from PPSE: $detectedAID');
-      return await _selectSpecificRupayAIDWithLogging(isoDep, detectedAID);
-    }
-
-    debugPrint('🔍 PPSE AID not detected, trying known RuPay AIDs...');
-
-    for (final rupayAID in RUPAY_AIDS) {
-      try {
-        debugPrint('Trying RuPay AID: $rupayAID');
-
-        final result =
-            await _selectSpecificRupayAIDWithLogging(isoDep, rupayAID);
-
-        if (result['status'] == 'Success') {
-          debugPrint('✅ RuPay AID $rupayAID selected successfully');
-          return result;
-        } else {
-          debugPrint('❌ RuPay AID $rupayAID failed: ${result['status']}');
-        }
-      } catch (e) {
-        debugPrint('Exception with RuPay AID $rupayAID: $e');
-      }
-    }
-
-    return {'status': 'Failed', 'error': 'No RuPay AID could be selected'};
-  }
-
-  Future<Map<String, dynamic>> _selectSpecificRupayAIDWithLogging(
-      IsoDep isoDep, String rupayAID) async {
-    try {
-      final aidLengthHex =
-          (rupayAID.length ~/ 2).toRadixString(16).padLeft(2, '0');
-      final selectAIDCommand = '00A40400${aidLengthHex}$rupayAID';
-
-      debugPrint('Selecting RuPay AID: $rupayAID');
-      debugPrint('RuPay AID command: $selectAIDCommand');
-
-      final result = await _sendAPDUCommandWithLogging(
-        isoDep: isoDep,
-        commandName: 'AID',
-        commandHex: selectAIDCommand,
-        description: 'SELECT RuPay Application ($rupayAID)',
-        metadata: {
-          'aid': rupayAID,
-          'brand': 'RuPay',
-          'type': 'RuPay AID Selection',
-          'aidType': _getRupayAIDType(rupayAID),
-        },
-      );
-
-      if (result['status'] == 'Success') {
-        result['aid'] = rupayAID;
-        result['brand'] = 'RuPay';
-        result['aidType'] = _getRupayAIDType(rupayAID);
-      }
-
-      return result;
-    } catch (e) {
-      debugPrint('Exception in _selectSpecificRupayAIDWithLogging: $e');
-      return {'status': 'Failed', 'error': e.toString()};
-    }
-  }
-
-  // Add similar wrapper methods for other card types...
-  Future<Map<String, dynamic>> _performMasterCardAIDSelectionWithLogging(
-      IsoDep isoDep) async {
-    // Similar to RuPay but for MasterCard - replace your existing method calls with logging versions
-    return _performMasterCardAIDSelection(isoDep);
-  }
-
-  Future<Map<String, dynamic>> _performDynamicGPOWithLogging(
-      IsoDep isoDep, String? aidResponseHex,
-      [String? detectedAmount]) async {
-    // Add logging wrapper around your existing GPO method
-    return _performDynamicGPO(isoDep, aidResponseHex, detectedAmount);
-  }
-
-  Future<Map<String, dynamic>> _performDynamicRupayGPOWithLogging(
-      IsoDep isoDep, String? aidResponseHex) async {
-    // Add logging wrapper around your existing RuPay GPO method
-    return _performDynamicRupayGPO(isoDep, aidResponseHex);
-  }
-
-  Future<Map<String, dynamic>> _performDynamicMasterCardGPOWithLogging(
-      IsoDep isoDep, String? aidResponseHex) async {
-    // Add logging wrapper around your existing MasterCard GPO method
-    return _performDynamicMasterCardGPO(isoDep, aidResponseHex);
-  }
-
-  Future<Map<String, String>> _performEnhancedReadRecordsWithLogging(
-      IsoDep isoDep) async {
-    final Map<String, String> readRecordResponses = {};
-
-    // Your existing focused read commands list - KEEP AS IS
-    final focusedReadCommands = [
-      // Critical VISA commands that need extended data
-      {
-        'name': 'READ_RECORD_1_SFI1',
-        'command': '00B2010C00',
-        'description': 'Read Record 1 from SFI 1',
-        'priority': 'HIGH'
-      },
-      {
-        'name': 'READ_RECORD_2_SFI1',
-        'command': '00B2020C00',
-        'description': 'Read Record 2 from SFI 1',
-        'priority': 'HIGH'
-      },
-      {
-        'name': 'READ_RECORD_3_SFI1',
-        'command': '00B2030C00',
-        'description': 'Read Record 3 from SFI 1 (VISA Critical)',
-        'priority': 'CRITICAL'
-      },
-      {
-        'name': 'READ_RECORD_4_SFI1',
-        'command': '00B2040C00',
-        'description': 'Read Record 4 from SFI 1',
-        'priority': 'HIGH'
-      },
-      {
-        'name': 'READ_RECORD_5_SFI1',
-        'command': '00B2050C00',
-        'description': 'Read Record 5 from SFI 1',
-        'priority': 'HIGH'
-      },
-      // Key SFI 2 records
-      {
-        'name': 'READ_RECORD_1',
-        'command': '00B2011400',
-        'description': 'Read Record 1 from SFI 2',
-        'priority': 'NORMAL'
-      },
-      {
-        'name': 'READ_RECORD_2',
-        'command': '00B2021400',
-        'description': 'Read Record 2 from SFI 2',
-        'priority': 'NORMAL'
-      },
-      {
-        'name': 'READ_RECORD_3',
-        'command': '00B2031400',
-        'description': 'Read Record 3 from SFI 2',
-        'priority': 'NORMAL'
-      },
-      {
-        'name': 'READ_RECORD_4',
-        'command': '00B2041400',
-        'description': 'Read Record 4 from SFI 2',
-        'priority': 'NORMAL'
-      },
-      // Important SFI 4 record
-      {
-        'name': 'READ_RECORD_1_SFI4',
-        'command': '00B2012400',
-        'description': 'Read Record 1 from SFI 4 (POS Request)',
-        'priority': 'CRITICAL'
-      },
-    ];
-
-    debugPrint('=== FOCUSED READ RECORD OPERATIONS WITH LOGGING ===');
-    debugPrint('Reading ${focusedReadCommands.length} critical commands...');
-
-    int successCount = 0;
-
-    for (final readCmd in focusedReadCommands) {
-      try {
-        final isCritical = readCmd['priority'] == 'CRITICAL';
-
-        debugPrint(
-            '📖 ${readCmd['priority']} - ${readCmd['name']}: ${readCmd['command']}');
-
-        final result = await _sendAPDUCommandWithLogging(
-          isoDep: isoDep,
-          commandName: readCmd['name']!,
-          commandHex: readCmd['command']!,
-          description: readCmd['description']!,
-          metadata: {
-            'sfi': _extractSFIFromCommand(readCmd['command']!),
-            'record': _extractRecordFromCommand(readCmd['command']!),
-            'priority': readCmd['priority'],
-            'focusedReading': true,
-          },
-        );
-
-        if (result['status'] == 'Success') {
-          readRecordResponses[readCmd['name']!] = result['responseHex']!;
-          successCount++;
-
-          final responseLength = result['responseHex']!.length ~/ 2;
-          debugPrint('✅ ${readCmd['name']} success: $responseLength bytes');
-
-          if (responseLength >= 146) {
-            debugPrint(
-                '🎯 EXTENDED DATA: ${readCmd['name']} = $responseLength bytes');
-          }
-        } else {
-          debugPrint('❌ ${readCmd['name']} failed: ${result['status']}');
-        }
-
-        final delayMs = isCritical ? 150 : 100;
-        await Future.delayed(Duration(milliseconds: delayMs));
-      } catch (e) {
-        debugPrint('💥 ${readCmd['name']} exception: $e');
-      }
-    }
-
-    debugPrint(
-        '✅ FOCUSED reading complete: $successCount/${focusedReadCommands.length} successful');
-    return readRecordResponses;
-  }
-
-  Future<Map<String, String>> _performMasterCardAdvancedCommandsWithLogging(
-      IsoDep isoDep) async {
-    // Add logging wrapper around your existing MasterCard advanced commands
-    return _performMasterCardAdvancedCommands(isoDep);
-  }
-
-  // ADD: Helper method to determine failed phase
-  String _getFailedPhase(String errorMessage) {
-    if (errorMessage.toLowerCase().contains('ppse')) return 'PPSE';
-    if (errorMessage.toLowerCase().contains('aid')) return 'AID';
-    if (errorMessage.toLowerCase().contains('gpo')) return 'GPO';
-    if (errorMessage.toLowerCase().contains('read')) return 'READ_RECORD';
-    return 'UNKNOWN';
   }
 
   String _detectCardTypeFromPPSE(String ppseResponse) {

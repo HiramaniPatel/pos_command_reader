@@ -53,21 +53,6 @@ class MainActivity: FlutterActivity() {
                         result.error("INVALID_CACHE", "Response cache cannot be null", null)
                     }
                 }
-                "enableNativeLogging" -> {
-                    val sessionId = call.argument<String>("sessionId")
-                    val cardType = call.argument<String>("cardType")
-                    if (sessionId != null && cardType != null) {
-                        EMVHCEService.enableLogging(sessionId, cardType)
-                        result.success(null)
-                    } else {
-                        result.error("INVALID_PARAMS", "Missing logging parameters", null)
-                    }
-                }
-                // NEW: Disable native logging
-                "disableNativeLogging" -> {
-                    EMVHCEService.disableLogging()
-                    result.success(null)
-                }
                 "startTransaction" -> {
                     val transactionId = call.argument<String>("transactionId")
                     val amount = call.argument<String>("amount")

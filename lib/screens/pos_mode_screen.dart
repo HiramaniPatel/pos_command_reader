@@ -3,11 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:pos_command_reader/models/emv_logging_models.dart';
 import 'package:pos_command_reader/models/emv_transaction_models.dart';
-import 'package:pos_command_reader/services/Firebase_logging_service.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
-import 'package:pos_command_reader/services/pos_logger_service.dart';
 
 import '../models/pos_interaction.dart';
 import '../services/storage_service.dart';
@@ -72,14 +69,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
   String? _lastGPOCommand;
   Map<String, dynamic>? _lastDetectionAttempt;
 
-  String? _currentPOSSessionId;
-  DateTime? _posSessionStartTime;
-  int _posCommandSequence = 0;
-  bool _firebaseLoggingActive = false;
-
-  bool _isLoggingActive = false;
-  String? _currentLogSessionId;
-
   @override
   void initState() {
     super.initState();
@@ -91,26 +80,10 @@ class _POSModeScreenState extends State<POSModeScreen> {
     _loadTransactionHistory();
     _createVirtualCardIfNeeded();
     _loadVirtualCard();
-
-    FirebaseLoggingService.initialize();
   }
 
   @override
   void dispose() {
-    if (_firebaseLoggingActive && _currentPOSSessionId != null) {
-      FirebaseLoggingService.endPOSInteractionSession(
-        cardType: _storedCardType ?? 'UNKNOWN',
-        status: POSInteractionStatus.completed,
-        metadata: {
-          'disposedByApp': true,
-          'totalInteractions': _interactions.length,
-          'sessionDuration': _posSessionStartTime != null
-              ? DateTime.now().difference(_posSessionStartTime!).inMilliseconds
-              : 0,
-        },
-      );
-    }
-
     _scrollController.dispose();
     _amountController.dispose(); // NEW
     _merchantController.dispose(); // NEW
@@ -687,116 +660,60 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
   void _setupMethodCallHandler() {
     _channel.setMethodCallHandler((MethodCall call) async {
-      debugPrint('📱 Method call received: ${call.method}');
+      _logDebug('📱 Method call: ${call.method}');
 
       switch (call.method) {
         case 'onAPDUReceived':
           final String apduHex = call.arguments['apdu'] as String;
           _handlePOSCommandUltraFast(apduHex);
           break;
-
-        case 'onPOSLogEntry':
-          debugPrint('📝 onPOSLogEntry method called - handling...');
-          _handleNativePOSLogEntry(call.arguments);
-          break;
-
         case 'onHCEDeactivated':
           _onHCEDeactivated(call.arguments);
           break;
-
         case 'onHCEDeactivationPrevented':
           _onHCEDeactivationPrevented(call.arguments);
           break;
-
         case 'onHCEDeactivationBlocked':
           _onHCEDeactivationBlocked(call.arguments);
           break;
-
-        case 'onConnectionStabilityProtection':
+        case 'onConnectionStabilityProtection': // NEW
           _onConnectionStabilityProtection(call.arguments);
           break;
-
         case 'onTransactionStarted':
           _onTransactionStarted(call.arguments);
           break;
-
         case 'onTransactionProgress':
           _onTransactionProgress(call.arguments);
           break;
-
         case 'onTransactionCompleted':
           _onTransactionCompleted(call.arguments);
           break;
-
         case 'onDynamicModeEnabled':
           _onDynamicModeEnabled(call.arguments);
           break;
-
         case 'onDynamicAmountDetected':
           _logDebug('💰 Amount detection success received');
           _onDynamicAmountDetected(call.arguments);
           break;
-
         case 'onSmartAmountDetected':
           _logDebug('🎯 Smart POS-aware amount detection received');
           _onSmartAmountDetected(call.arguments);
           break;
-
         case 'onAmountDetected':
           _logDebug('💰 Legacy amount detection received');
           _onDynamicAmountDetected(call.arguments);
           break;
-
         case 'onAmountDetectionFailed':
           _onAmountDetectionFailed(call.arguments);
           break;
-
         case 'onGPOAnalysis':
           _onGPOAnalysis(call.arguments);
           break;
-
         default:
-          debugPrint('❓ Unknown method call: ${call.method}');
+          _logDebug('❓ Unknown method call: ${call.method}');
           break;
       }
     });
-  }
-
-  void _handleNativePOSLogEntry(Map<String, dynamic> args) {
-    try {
-      debugPrint('📝 Processing native log entry...');
-
-      final sessionId = args['sessionId'] as String?;
-      final commandHex = args['commandHex'] as String;
-      final responseHex = args['responseHex'] as String;
-      final commandDescription = args['commandDescription'] as String;
-      final isMatched = args['isMatched'] as bool;
-      final processingTimeMs = args['processingTimeMs'] as int;
-      final errorMessage = args['errorMessage'] as String?;
-
-      debugPrint(
-          '📝 Native log: $commandDescription (${isMatched ? 'SUCCESS' : 'FAILED'})');
-
-      // Add to POS logger
-      if (_isLoggingActive && sessionId == _currentLogSessionId) {
-        POSLoggerService.addLogEntry(
-          commandHex: commandHex,
-          responseHex: responseHex,
-          commandDescription: commandDescription,
-          isMatched: isMatched,
-          processingTimeMs: processingTimeMs,
-          errorMessage: errorMessage,
-        );
-
-        debugPrint('📝 ✅ Log added to session');
-        _showSnackBar('📝 Native log captured: $commandDescription');
-      } else {
-        debugPrint(
-            '⚠️ Session mismatch: expected $_currentLogSessionId, got $sessionId');
-      }
-    } catch (e) {
-      debugPrint('❌ Error in _handleNativePOSLogEntry: $e');
-    }
   }
 
   void _onConnectionStabilityProtection(Map<String, dynamic> args) {
@@ -806,22 +723,11 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final timeSinceLastCommand = args['timeSinceLastCommand'] as int;
     final cardType = args['cardType'] as String?;
 
-    print('🛡️ Connection Stability Protection Activated');
-    print('🛡️ Reason: $reasonText');
-    print('🛡️ Commands Processed: $commandSequence');
-    print('🛡️ Time Since Last: ${timeSinceLastCommand}ms');
-    print('🛡️ Card Type: $cardType');
-
-    // Log protection event to Firebase
-    if (_firebaseLoggingActive) {
-      FirebaseLoggingService.updatePOSSessionMetadata({
-        'connectionProtectionActivated': true,
-        'protectionReason': reasonText,
-        'protectionTime': DateTime.now().toIso8601String(),
-        'commandsProcessedAtProtection': commandSequence,
-        'timeSinceLastCommand': timeSinceLastCommand,
-      });
-    }
+    print('🌐 Connection Stability Protection Activated');
+    print('🌐 Reason: $reasonText');
+    print('🌐 Commands Processed: $commandSequence');
+    print('🌐 Time Since Last: ${timeSinceLastCommand}ms');
+    print('🌐 Card Type: $cardType');
 
     setState(() {
       _currentSequence = 'Connection Protected - Transaction continuing...';
@@ -984,28 +890,17 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final merchantName = args['merchantName'] as String;
     final detectionType = args['detectionType'] as String? ?? 'standard';
 
+    // NEW: Enhanced template information
     final templateAmount = args['templateAmount'] as String? ?? amount;
     final templateAvailable = args['templateAvailable'] as bool? ?? false;
-
-    // Log amount detection to Firebase
-    if (_firebaseLoggingActive) {
-      FirebaseLoggingService.updatePOSSessionMetadata({
-        'amountDetected': true,
-        'detectedAmount': amount,
-        'detectedCurrency': currency,
-        'detectedCurrencyName': currencyName,
-        'detectionType': detectionType,
-        'templateAmount': templateAmount,
-        'templateAvailable': templateAvailable,
-        'amountDetectionTime': DateTime.now().toIso8601String(),
-        'autoTransactionId': transactionId,
-      });
-    }
 
     _logDebug('💰 ENHANCED AMOUNT DETECTION SUCCESS!');
     _logDebug('💰 Amount: $amount $currencyName');
     _logDebug('💰 Template Amount: $templateAmount');
     _logDebug('💰 Template Available: $templateAvailable');
+    _logDebug('💰 Currency Code: $currency');
+    _logDebug('💰 Detection Type: $detectionType');
+    _logDebug('💰 Transaction ID: $transactionId');
 
     setState(() {
       _detectedAmount = amount;
@@ -1398,21 +1293,10 @@ class _POSModeScreenState extends State<POSModeScreen> {
   }
 
   void _onTransactionStarted(Map<String, dynamic> args) {
-    print('🦊 Real POS Transaction Started');
-    print('🦊 ID: ${args['transactionId']}');
-    print('🦊 Amount: ${args['amount']}');
-    print('🦊 Merchant: ${args['merchant']}');
-
-    // Update Firebase session with transaction info
-    if (_firebaseLoggingActive) {
-      FirebaseLoggingService.updatePOSSessionMetadata({
-        'transactionStarted': true,
-        'transactionId': args['transactionId'],
-        'transactionAmount': args['amount'],
-        'merchantName': args['merchant'],
-        'transactionStartTime': DateTime.now().toIso8601String(),
-      });
-    }
+    print('🏦 Real POS Transaction Started');
+    print('🏦 ID: ${args['transactionId']}');
+    print('🏦 Amount: ${args['amount']}');
+    print('🏦 Merchant: ${args['merchant']}');
 
     setState(() {
       _transactionProgress =
@@ -1421,7 +1305,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
       _waitingForPOS = false;
     });
 
-    _showSnackBar('🦊 Real POS transaction started!');
+    _showSnackBar('🏦 Real POS transaction started!');
   }
 
   void _onTransactionProgress(Map<String, dynamic> args) {
@@ -1450,22 +1334,10 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final commandCount = args['commandCount'] as int;
     final reason = args['reason'] as String? ?? '';
 
-    print('🦊 Real POS Transaction Completed');
-    print('🦊 Status: $status');
-    print('🦊 Duration: ${duration}ms');
-    print('🦊 Commands: $commandCount');
-
-    // Update Firebase session with completion info
-    if (_firebaseLoggingActive) {
-      FirebaseLoggingService.updatePOSSessionMetadata({
-        'transactionCompleted': true,
-        'transactionStatus': status,
-        'transactionDuration': duration,
-        'transactionCommandCount': commandCount,
-        'transactionReason': reason,
-        'transactionEndTime': DateTime.now().toIso8601String(),
-      });
-    }
+    print('🏦 Real POS Transaction Completed');
+    print('🏦 Status: $status');
+    print('🏦 Duration: ${duration}ms');
+    print('🏦 Commands: $commandCount');
 
     setState(() {
       _transactionMode = false;
@@ -1476,6 +1348,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
       _progressPercentage = status == 'COMPLETED' ? 100 : 0;
     });
 
+    // Show completion dialog
     _showTransactionCompletionDialog(status, duration, commandCount, reason);
   }
 
@@ -1588,25 +1461,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final startTime = DateTime.now();
     final normalizedCommand = _normalizeHexFixed(commandHex);
 
-    _posCommandSequence++;
-
     // SPEED ENHANCEMENT: Pre-validate command before processing
     if (normalizedCommand.isEmpty || normalizedCommand.length < 8) {
-      _sendResponseUltraFastWithLogging('6E00', normalizedCommand,
-          'Invalid command format', startTime, false);
       _sendResponseUltraFast('6E00');
-      // NEW: Log error
-      if (_isLoggingActive) {
-        POSLoggerService.addLogEntry(
-          commandHex: commandHex,
-          responseHex: '6E00',
-          commandDescription: '❌ Invalid Command - Too Short',
-          isMatched: false,
-          errorMessage: 'Command too short or empty',
-          processingTimeMs: DateTime.now().difference(startTime).inMilliseconds,
-        );
-        debugPrint('📝 Logged invalid command');
-      }
       return;
     }
 
@@ -1618,27 +1475,11 @@ class _POSModeScreenState extends State<POSModeScreen> {
         final processingTime = DateTime.now().difference(startTime);
         debugPrint(
             '🎯 \$50 OPTIMIZED RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
-        _sendResponseUltraFastWithLogging(response, normalizedCommand,
-            '🎯 VISA Required Command (00B2030C00)', startTime, true);
-
         _sendResponseUltraFast(response);
-
-        // NEW: Log success
-        if (_isLoggingActive) {
-          POSLoggerService.addLogEntry(
-            commandHex: commandHex,
-            responseHex: response,
-            commandDescription: '🎯 CRITICAL VISA COMMAND (00B2030C00)',
-            isMatched: true,
-            processingTimeMs: processingTime.inMilliseconds,
-          );
-          debugPrint('📝 Logged critical VISA command');
-        }
         return;
       }
     }
 
-    // Handle GPO commands with amount detection logging
     if (normalizedCommand.startsWith('80A8')) {
       _lastGPOCommand = normalizedCommand;
       _logDebug(
@@ -1648,127 +1489,82 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
 
     if (normalizedCommand.isEmpty) {
-      _sendResponseUltraFastWithLogging(
-          '6E00', normalizedCommand, 'Empty command', startTime, false);
-
+      _sendResponseUltraFast('6E00');
       return;
     }
 
     print(
         '⚡ POS Command: $normalizedCommand (${_isMasterCard ? 'MASTERCARD' : _isRupayCard ? 'RUPAY' : 'VISA'})');
 
-    // MasterCard GENERATE AC detection and logging
     if (_isMasterCard && normalizedCommand.startsWith('80AE')) {
       print(
-          '🔍 MasterCard GENERATE AC detected: ${normalizedCommand.substring(0, 16)}...');
+          '🔐 MasterCard GENERATE AC detected: ${normalizedCommand.substring(0, 16)}...');
       print('🔍 Command length: ${normalizedCommand.length ~/ 2} bytes');
       print('🔍 Pattern: ${normalizedCommand.substring(0, 8)}');
+    } else {
+      print(
+          '⚡ POS Command: ${normalizedCommand.substring(0, math.min(16, normalizedCommand.length))}... (${_isMasterCard ? 'MASTERCARD' : _isRupayCard ? 'RUPAY' : 'VISA'})');
     }
 
-    // Check cache first (SPEED OPTIMIZATION)
     final cachedResponse = _responseCache[normalizedCommand];
     if (cachedResponse != null) {
       final processingTime = DateTime.now().difference(startTime);
 
       if (normalizedCommand.startsWith('80A8')) {
         debugPrint(
-            '💰 \$50 GPO Response: ${cachedResponse.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
+            '📤 \$50 GPO Response: ${cachedResponse.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
       }
 
-      _sendResponseUltraFastWithLogging(cachedResponse, normalizedCommand,
-          '✅ Cached Response', startTime, true);
-      if (_isLoggingActive) {
-        POSLoggerService.addLogEntry(
-          commandHex: commandHex,
-          responseHex: cachedResponse,
-          commandDescription: '🔥 GPO Command → Processing Options',
-          isMatched: true,
-          processingTimeMs: processingTime.inMilliseconds,
-        );
-        debugPrint('📝 Logged GPO command');
-      }
+      _sendResponseUltraFast(cachedResponse);
       return;
     }
 
-    // Enhanced VISA response with amount detection
     if (_storedCardType == 'VISA' && _detectedAmount != null) {
       final extendedResponse =
           _getVisaExtendedResponse(normalizedCommand, _detectedAmount!);
       if (extendedResponse != null) {
-        _sendResponseUltraFastWithLogging(extendedResponse, normalizedCommand,
-            '🎯 VISA Extended Response', startTime, true);
+        _sendResponseUltraFast(extendedResponse);
         return;
       }
     }
 
-    // Optimized VISA command handling
     if (_storedCardType == 'VISA') {
       final response =
           _handleVisaCommandOptimized(normalizedCommand, startTime);
       if (response != null) {
-        _sendResponseUltraFastWithLogging(response, normalizedCommand,
-            '🎯 VISA Optimized Response', startTime, true);
+        _sendResponseUltraFast(response);
         return;
       }
     }
 
-    // MasterCard GENERATE AC pattern handling
+    // Existing logic for other card types (unchanged)
     if (_isMasterCard && normalizedCommand.startsWith('80AE')) {
       final generateACResponse = _handleGenerateACPattern(normalizedCommand);
       if (generateACResponse != null) {
-        _sendResponseUltraFastWithLogging(generateACResponse, normalizedCommand,
-            '✅ MasterCard GENERATE AC (Pattern Match)', startTime, true);
-        if (_isLoggingActive) {
-          POSLoggerService.addLogEntry(
-            commandHex: commandHex,
-            responseHex: generateACResponse,
-            commandDescription: '✅ MasterCard GENERATE AC → Cryptogram',
-            isMatched: true,
-            processingTimeMs: DateTime.now().timeZoneOffset.inMilliseconds,
-          );
-          debugPrint('📝 Logged GENERATE AC command');
-        }
+        _sendResponseUltraFast(generateACResponse);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _updateUIAsync(commandHex, generateACResponse,
+              '✅ MasterCard GENERATE AC (Pattern Match)', true, startTime);
+        });
         return;
       }
     }
 
-    // Handle AID commands with filtering
+    // Handle AID commands with filtering (only if not cached)
     if (isAIDCommand(normalizedCommand)) {
       final result = handleAIDCommand(normalizedCommand, startTime);
-      final resultHex = bytesToHex(result);
-      final isAccepted = resultHex != '6A82';
-      _sendResponseUltraFastWithLogging(
-          resultHex,
-          normalizedCommand,
-          isAccepted ? '✅ AID ACCEPTED' : '❌ AID REJECTED',
-          startTime,
-          isAccepted);
-      if (_isLoggingActive) {
-        final isSuccess = resultHex.endsWith('9000');
-        POSLoggerService.addLogEntry(
-          commandHex: commandHex,
-          responseHex: resultHex,
-          commandDescription: isSuccess
-              ? '✅ AID Selection → Application Selected'
-              : '❌ AID Selection → Rejected',
-          isMatched: isSuccess,
-          processingTimeMs: DateTime.now().difference(startTime).inMilliseconds,
-        );
-        debugPrint('📝 Logged AID command');
-      }
+      _sendResponseUltraFast(bytesToHex(result));
       return;
     }
 
-    // Enhanced GPO handling
+    // Enhanced GPO handling with fallback support
     if (isGPOCommand(normalizedCommand)) {
       final result = handleGPOCommand(normalizedCommand, startTime);
-      final resultHex = bytesToHex(result);
-      _sendResponseUltraFastWithLogging(resultHex, normalizedCommand,
-          '🔄 GPO Response', startTime, resultHex != '6A82');
+      _sendResponseUltraFast(bytesToHex(result));
       return;
     }
 
-    // READ_RECORD pattern matching
+    // READ_RECORD pattern matching - ENHANCED for MasterCard
     if (normalizedCommand.startsWith('00B2')) {
       final readRecordResponse = findReadRecordResponse(normalizedCommand);
       if (readRecordResponse != null) {
@@ -1779,131 +1575,24 @@ class _POSModeScreenState extends State<POSModeScreen> {
               '🎯 VISA Required Command: Pattern match (${processingTime.inMilliseconds}ms)');
         }
 
-        _sendResponseUltraFastWithLogging(readRecordResponse, normalizedCommand,
-            '✅ READ RECORD Response', startTime, true);
-        if (_isLoggingActive) {
-          POSLoggerService.addLogEntry(
-            commandHex: commandHex,
-            responseHex: readRecordResponse,
-            commandDescription: '✅ READ RECORD → Application Data',
-            isMatched: true,
-            processingTimeMs: processingTime.inMilliseconds,
-          );
-          debugPrint('📝 Logged READ RECORD command');
-        }
+        _sendResponseUltraFast(readRecordResponse);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _updateUIAsync(commandHex, readRecordResponse,
+              '✅ READ RECORD Response', true, startTime);
+        });
         return;
       }
     }
 
     // Default response for unknown commands
     print('❓ Unknown: $normalizedCommand');
-    _sendResponseUltraFastWithLogging('6A82', normalizedCommand,
-        '❓ Unknown Command ➜ Application Not Found', startTime, false);
     _sendResponseUltraFast('6A82');
+    _updateUIAsync(commandHex, '6A82', '❓ Unknown Command', false, startTime);
 
-    // NEW: Log unknown command
-    if (_isLoggingActive) {
-      POSLoggerService.addLogEntry(
-        commandHex: commandHex,
-        responseHex: cachedResponse,
-        commandDescription: '✅ PPSE → Payment Systems Available',
-        isMatched: true,
-        processingTimeMs: DateTime.now().difference(startTime).inMilliseconds,
-      );
-      debugPrint('📝 Logged PPSE command');
-    }
-  }
-
-  // ADD: Enhanced response sending with Firebase logging
-  void _sendResponseUltraFastWithLogging(String responseHex, String commandHex,
-      String description, DateTime startTime, bool isMatched) {
-    final processingTime = DateTime.now().difference(startTime);
-
-    // Send response immediately for speed
-    _channel.invokeMethod('sendResponse', {'response': responseHex});
-    debugPrint('⚡ ULTRA-FAST Response sent: $responseHex');
-
-    // Log to Firebase asynchronously (non-blocking)
-    if (_firebaseLoggingActive && _currentPOSSessionId != null) {
-      _logPOSCommandToFirebase(commandHex, responseHex, description, startTime,
-          processingTime, isMatched);
-    }
-
-    // Update UI asynchronously
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _updateUIAsync(
-          commandHex, responseHex, description, isMatched, startTime);
+      _updateUIAsync(commandHex, '6A82',
+          '❓ Unknown Command → Application Not Found', false, startTime);
     });
-  }
-
-  // ADD: Async Firebase logging method
-  Future<void> _logPOSCommandToFirebase(
-      String commandHex,
-      String responseHex,
-      String description,
-      DateTime startTime,
-      Duration processingTime,
-      bool isMatched) async {
-    try {
-      final commandType = _determineCommandType(commandHex);
-
-      await FirebaseLoggingService.logPOSCommand(
-        receivedCommand: commandHex,
-        sentResponse: responseHex,
-        timestamp: startTime,
-        processingTime: processingTime,
-        isMatched: isMatched,
-        commandDescription: description,
-        errorMessage: !isMatched ? 'Command not matched in cache' : null,
-        metadata: {
-          'commandSequence': _posCommandSequence,
-          'commandType': commandType,
-          'sessionId': _currentPOSSessionId,
-          'cardType': _storedCardType,
-          'responseLength': responseHex.length ~/ 2,
-          'commandLength': commandHex.length ~/ 2,
-          'transactionMode': _transactionMode,
-          'dynamicMode': _dynamicMode,
-          'detectedAmount': _detectedAmount,
-          'processingTimeMs': processingTime.inMilliseconds,
-        },
-      );
-    } catch (e) {
-      debugPrint('❌ Error logging POS command to Firebase: $e');
-    }
-  }
-
-  // ADD: Enhanced command type determination
-  String _determineCommandType(String hexCommand) {
-    final normalized = hexCommand.toUpperCase();
-
-    if (normalized.startsWith('00A404') &&
-        normalized.contains('325041592E5359532E4444463031')) {
-      return 'PPSE';
-    } else if (normalized.startsWith('00A40400')) {
-      return 'AID';
-    } else if (normalized.startsWith('80A8')) {
-      return 'GPO';
-    } else if (normalized.startsWith('00B2')) {
-      // Enhanced READ RECORD classification
-      if (normalized == '00B2030C00') {
-        return 'READ_RECORD_CRITICAL_VISA';
-      } else if (normalized.endsWith('0C00')) {
-        return 'READ_RECORD_SFI1';
-      } else if (normalized.endsWith('1400')) {
-        return 'READ_RECORD_SFI2';
-      } else if (normalized.endsWith('1C00')) {
-        return 'READ_RECORD_SFI3';
-      } else if (normalized.endsWith('2400')) {
-        return 'READ_RECORD_SFI4';
-      } else {
-        return 'READ_RECORD';
-      }
-    } else if (normalized.startsWith('80AE')) {
-      return 'GENERATE_AC';
-    } else {
-      return 'UNKNOWN';
-    }
   }
 
   Future<void> _storeAndNavigateWithCardType(
@@ -2320,18 +2009,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     // Store interaction asynchronously
     StorageService.storePOSInteraction(interaction);
-
-    if (_isLoggingActive) {
-      final processingTime =
-          DateTime.now().difference(startTime).inMilliseconds;
-      POSLoggerService.addLogEntry(
-        commandHex: commandHex,
-        responseHex: responseHex,
-        commandDescription: description,
-        isMatched: isMatched,
-        processingTimeMs: processingTime,
-      );
-    }
   }
 
   // Fast command detection methods
@@ -2344,43 +2021,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     print('❌ HCE Deactivated');
     print('❌ Card Type: ${args['cardType']}');
 
-    if (_isLoggingActive) {
-      POSLoggerService.endLoggingSession(reason: 'HCE Deactivated')
-          .then((logFilePath) {
-        if (logFilePath != null) {
-          final fileName = logFilePath.split('/').last;
-          _showSnackBar('📁 Log saved: $fileName');
-          debugPrint('📁 Full log path: $logFilePath');
-        }
-      }).catchError((e) {
-        debugPrint('❌ Error saving log on deactivation: $e');
-      });
-
-      setState(() {
-        _isLoggingActive = false;
-        _currentLogSessionId = null;
-      });
-    }
-
-    // End Firebase session on deactivation
-    if (_firebaseLoggingActive && _currentPOSSessionId != null) {
-      FirebaseLoggingService.endPOSInteractionSession(
-        cardType: _storedCardType ?? 'UNKNOWN',
-        status: POSInteractionStatus.completed,
-        metadata: {
-          'deactivationReason': args['reasonText'] ?? 'HCE Deactivated',
-          'totalInteractions': _interactions.length,
-          'matchedRequests': _matchedRequests,
-          'unhandledRequests': _unhandledRequests,
-          'sessionDuration': _posSessionStartTime != null
-              ? DateTime.now().difference(_posSessionStartTime!).inMilliseconds
-              : 0,
-          'deactivatedBy': 'system',
-        },
-      );
-      _firebaseLoggingActive = false;
-    }
-
     setState(() {
       _isHCEActive = false;
       _visaAIDSelected = false;
@@ -2388,7 +2028,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
       _currentSequence = 'HCE deactivated - Transaction complete';
     });
 
-    _showSnackBar('HCE deactivated - Session logged to Firebase');
+    _showSnackBar('HCE deactivated - Transaction complete');
   }
 
   void _debugPrintStoredResponses() {
@@ -2430,32 +2070,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     debugPrint('=== END DEBUG ===');
   }
 
-  void _testMethodHandler() {
-    debugPrint('🧪 Testing method handler...');
-
-    // Simulate receiving a native log entry
-    final testArgs = {
-      'sessionId': _currentLogSessionId,
-      'cardType': _storedCardType,
-      'commandHex': '00A404000E325041592E5359532E444446303100',
-      'responseHex': '6F2A840E325041592E5359532E4444463031A518BF0C15',
-      'commandDescription': 'Test PPSE Command',
-      'isMatched': true,
-      'processingTimeMs': 5,
-      'errorMessage': null,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    };
-
-    try {
-      _handleNativePOSLogEntry(testArgs);
-      debugPrint('✅ Method handler test successful');
-      _showSnackBar('Method handler test successful');
-    } catch (e) {
-      debugPrint('❌ Method handler test failed: $e');
-      _showSnackBar('Method handler test failed: $e');
-    }
-  }
-
   Future<void> _startHCE() async {
     if (!_isHCESupported) {
       _showSnackBar('HCE not supported on this device');
@@ -2472,20 +2086,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
       await Future.delayed(const Duration(milliseconds: 200));
       await _channel.invokeMethod('startHCE');
 
-      // START: Firebase POS session logging
-      final cardType = _storedCardType ?? 'UNKNOWN';
-      POSLoggerService.startLoggingSession(cardType);
-      setState(() {
-        _isLoggingActive = true;
-        _currentLogSessionId =
-            POSLoggerService.getCurrentSessionInfo()?['sessionId'];
-      });
-
-      await _channel.invokeMethod('enableNativeLogging', {
-        'sessionId': _currentLogSessionId,
-        'cardType': cardType,
-      });
-
       setState(() {
         _isHCEActive = true;
         _visaAIDSelected = false;
@@ -2500,56 +2100,24 @@ class _POSModeScreenState extends State<POSModeScreen> {
                 : 'Visa Mode - Ready for POS interaction...';
       });
 
-      POSLoggerService.startLoggingSession(cardType);
-      setState(() {
-        _isLoggingActive = true;
-        _currentLogSessionId =
-            POSLoggerService.getCurrentSessionInfo()?['sessionId'];
-      });
-
-      print(
-          '🟡 ${_isMasterCard ? 'MasterCard' : _isRupayCard ? 'RuPay' : 'Visa'} HCE started with Firebase logging');
-      print('📊 POS Session ID: $_currentPOSSessionId');
-
       print(
           '🚀 ${_isMasterCard ? 'MasterCard' : _isRupayCard ? 'RuPay' : 'Visa'} HCE started');
-      print('📝 POS Logging started: $_currentLogSessionId');
+      if (_isRupayCard) {
+        print(
+            '🔒 RuPay Mode: Deactivation protection will activate after PPSE response');
+      }
+      print('🔮 Expected Flow: PPSE → AID → GPO (with fallback) → READ_RECORD');
 
-      // Log session metadata
-      FirebaseLoggingService.updatePOSSessionMetadata({
-        'cardType': _storedCardType,
-        'responseCount': _storedResponses.length,
-        'hceMode': _isMasterCard
-            ? 'MasterCard'
-            : _isRupayCard
-                ? 'RuPay'
-                : 'Visa',
-        'sessionStarted': DateTime.now().toIso8601String(),
-      });
-
-      _showSnackBar(
-        _isMasterCard
-            ? '🟡 MasterCard HCE started with logging'
-            : _isRupayCard
-                ? '🟡 RuPay HCE started with logging'
-                : '🟡 Visa HCE started with logging',
-      );
+      _showSnackBar(_isMasterCard
+          ? '🚀 MasterCard HCE started - Standard mode'
+          : _isRupayCard
+              ? '🔒 RuPay HCE started - Protection activates after PPSE'
+              : '🚀 Visa HCE started - Standard mode');
     } on PlatformException catch (e) {
       _showSnackBar('Error starting HCE: ${e.message}');
-
-      // Log error to Firebase
-      if (_firebaseLoggingActive) {
-        await FirebaseLoggingService.endPOSInteractionSession(
-          cardType: _storedCardType ?? 'UNKNOWN',
-          status: POSInteractionStatus.failed,
-          errorMessage: 'HCE start failed: ${e.message}',
-        );
-        _firebaseLoggingActive = false;
-      }
     }
   }
 
-  // UPDATE: _stopHCE method - ADD Firebase session end
   Future<void> _stopHCE() async {
     if (_deactivationPrevented) {
       _showSnackBar('⚠️ Cannot stop HCE - Deactivation protection is active');
@@ -2558,74 +2126,13 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     try {
       await _channel.invokeMethod('stopHCE');
-
-      // NEW: Disable native logging
-      await _channel.invokeMethod('disableNativeLogging');
-
-      POSLoggerService.startLoggingSession('VISA');
-
-      // Add some test log entries
-      POSLoggerService.addLogEntry(
-        commandHex: '00A404000E325041592E5359532E444446303100',
-        responseHex: 'bad error',
-        commandDescription: 'PPSE Command',
-        isMatched: true,
-        processingTimeMs: 5,
-      );
-
-      // END: Firebase POS session logging
-      if (_isLoggingActive) {
-        try {
-          final logFilePath = await POSLoggerService.endLoggingSession(
-              reason: 'User stopped HCE');
-          if (logFilePath != null) {
-            final fileName = logFilePath.split('/').last;
-            _showSnackBar('📁 Log saved: $fileName');
-            debugPrint('📁 Full log path: $logFilePath');
-          } else {
-            _showSnackBar('⚠️ No logs to save');
-          }
-        } catch (e) {
-          debugPrint('❌ Error saving log file: $e');
-          _showSnackBar('❌ Error saving log file');
-        }
-
-        setState(() {
-          _isLoggingActive = false;
-          _currentLogSessionId = null;
-        });
-      }
-
-      if (_isLoggingActive) {
-        try {
-          final logFilePath = await POSLoggerService.endLoggingSession(
-              reason: 'User stopped HCE');
-          if (logFilePath != null) {
-            final fileName = logFilePath.split('/').last;
-            _showSnackBar('📁 Log saved: $fileName');
-            debugPrint('📁 Full log path: $logFilePath');
-          } else {
-            _showSnackBar('⚠️ No logs to save');
-          }
-        } catch (e) {
-          debugPrint('❌ Error saving log file: $e');
-          _showSnackBar('❌ Error saving log file');
-        }
-
-        setState(() {
-          _isLoggingActive = false;
-          _currentLogSessionId = null;
-        });
-      }
-
       setState(() {
         _isHCEActive = false;
         _visaAIDSelected = false;
         _deactivationPrevented = false;
         _currentSequence = 'Stopped - Not listening for commands';
       });
-
-      _showSnackBar('HCE stopped - Session logged to Firebase');
+      _showSnackBar('HCE stopped');
     } on PlatformException catch (e) {
       _showSnackBar('Error stopping HCE: ${e.message}');
     }
@@ -2775,11 +2282,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildStatusCard(),
-            const SizedBox(height: 16),
+            // _buildStatusCard(),
+            // const SizedBox(height: 16),
             _buildVirtualCard(),
-            const SizedBox(height: 16),
-            _buildDebugButtons()
             // const SizedBox(height: 16),
             // _buildDebugSection(), // Add this line
             // const SizedBox(height: 16),
@@ -2840,37 +2345,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
                 ),
               ],
             ),
-
-            if (_isLoggingActive) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(Icons.description, color: Colors.green),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Logging: Active',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.green[100],
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Session: ${_currentLogSessionId?.substring(4, 14) ?? 'Unknown'}',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: Colors.green[800],
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
 
             // Card Type and Protection Status
             if (_storedCardType != null) ...[
@@ -4077,175 +3551,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildDebugButtons() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '🧪 Debug & Testing:',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      _showSnackBar('Testing permissions...');
-                      await POSLoggerService.testPermissionsAndDirectory();
-                      _showSnackBar('Permission test complete - check logs');
-                    },
-                    child: const Text('Test Permissions'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      if (!_isLoggingActive) {
-                        // Start a test logging session
-                        POSLoggerService.startLoggingSession('TEST');
-                        setState(() {
-                          _isLoggingActive = true;
-                          _currentLogSessionId = POSLoggerService
-                              .getCurrentSessionInfo()?['sessionId'];
-                        });
-
-                        // Add some test log entries
-                        POSLoggerService.addLogEntry(
-                          commandHex:
-                              '00A404000E325041592E5359532E444446303100',
-                          responseHex:
-                              '6F2A840E325041592E5359532E4444463031A518BF0C15',
-                          commandDescription: 'Test PPSE Command',
-                          isMatched: true,
-                          processingTimeMs: 5,
-                        );
-
-                        POSLoggerService.addLogEntry(
-                          commandHex: '00A4040007A000000003101000',
-                          responseHex:
-                              '6F1C840CA000000003101000A50C9F38039F1A029000',
-                          commandDescription: 'Test AID Command',
-                          isMatched: true,
-                          processingTimeMs: 3,
-                        );
-
-                        POSLoggerService.addLogEntry(
-                          commandHex:
-                              '00A404000E325041592E5359532E444446303100',
-                          responseHex:
-                              '6F2A840E325041592E5359532E4444463031A518BF0C15',
-                          commandDescription: 'Test PPSE Command',
-                          isMatched: true,
-                          processingTimeMs: 5,
-                        );
-
-                        POSLoggerService.addLogEntry(
-                          commandHex: '00A4040007A000000003101000',
-                          responseHex:
-                              '6F1C840CA000000003101000A50C9F38039F1A029000',
-                          commandDescription: 'Test AID Command',
-                          isMatched: true,
-                          processingTimeMs: 3,
-                        );
-
-                        POSLoggerService.addLogEntry(
-                          commandHex: '80A8000002830000',
-                          responseHex:
-                              '8012940410201040100000000000000000000000009000',
-                          commandDescription: 'Test GPO Command',
-                          isMatched: true,
-                          processingTimeMs: 7,
-                        );
-
-                        POSLoggerService.addLogEntry(
-                          commandHex: '00B2011400',
-                          responseHex:
-                              '701C570F5A0847612345678901234F8F0101A80C8201018301018401018501',
-                          commandDescription: 'Test READ RECORD Command',
-                          isMatched: true,
-                          processingTimeMs: 4,
-                        );
-
-                        _showSnackBar(
-                            'Test session started with 4 sample commands');
-
-                        _showSnackBar('Test session started with sample data');
-                      } else {
-                        _showSnackBar('Logging already active');
-                      }
-                    },
-                    child: const Text('Start Test Log'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _isLoggingActive
-                        ? () async {
-                            try {
-                              final logFilePath =
-                                  await POSLoggerService.endLoggingSession(
-                                      reason: 'Manual test end');
-                              if (logFilePath != null) {
-                                final fileName = logFilePath.split('/').last;
-                                _showSnackBar('📁 Test log saved: $fileName');
-                                debugPrint(
-                                    '📁 Full test log path: $logFilePath');
-                              }
-                              setState(() {
-                                _isLoggingActive = false;
-                                _currentLogSessionId = null;
-                              });
-                            } catch (e) {
-                              _showSnackBar('❌ Error saving test log: $e');
-                            }
-                          }
-                        : null,
-                    child: const Text('End Test Log'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      final sessionInfo =
-                          POSLoggerService.getCurrentSessionInfo();
-                      if (sessionInfo != null) {
-                        _showSnackBar(
-                            'Active: ${sessionInfo['sessionId']} (${sessionInfo['commandCount']} cmds)');
-                      } else {
-                        _showSnackBar('No active logging session');
-                      }
-                    },
-                    child: const Text('Check Status'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                ElevatedButton(
-                  onPressed: _testMethodHandler,
-                  child: const Text('Test Method Handler'),
-                )
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
