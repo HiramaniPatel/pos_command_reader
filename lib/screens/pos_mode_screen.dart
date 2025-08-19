@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:pos_command_reader/models/emv_transaction_models.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 
 import '../models/pos_interaction.dart';
@@ -23,50 +22,33 @@ class _POSModeScreenState extends State<POSModeScreen> {
   bool _isHCESupported = false;
   List<POSInteraction> _interactions = [];
   Map<String, String> _storedResponses = {};
-  Map<String, String> _storedAIDResponses = {};
   final ScrollController _scrollController = ScrollController();
   VirtualCardDisplay? _virtualCard;
 
   // Pre-computed response cache for instant lookups
   Map<String, String> _responseCache = {};
   bool _visaAIDSelected = false;
-  int _totalCommands = 0;
-  int _matchedRequests = 0;
-  int _unhandledRequests = 0;
-  int _postAIDCommands = 0;
   String _currentSequence = 'Waiting for first command...';
 
   String? _storedCardType;
   bool _isRupayCard = false;
   bool _deactivationPrevented = false;
 
-  String _expectedNextCommand = 'PPSE';
-  int _transactionStep = 0;
-
   bool _isMasterCard = false;
-  bool _hasStoredData = false;
-
   bool _transactionMode = false;
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _merchantController =
       TextEditingController(text: 'Test Merchant');
-  EMVTransaction? _lastTransaction;
-  List<EMVTransaction> _transactionHistory = [];
   bool _waitingForPOS = false;
-  EMVTransaction? _activeTransaction;
   String _transactionProgress = '';
   int _progressPercentage = 0;
-  List<String> _remainingSteps = [];
 
-  bool _dynamicMode = false;
   bool _waitingForAmount = false;
   String? _detectedAmount;
   String? _detectedCurrency;
   String? _autoTransactionId;
 
-  bool _debugMode = false;
   List<String> _debugLogs = [];
-  String? _lastGPOCommand;
   Map<String, dynamic>? _lastDetectionAttempt;
 
   @override
@@ -77,7 +59,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     _setupMethodCallHandler();
     _updateAndroidResponseCache();
 
-    _loadTransactionHistory();
     _createVirtualCardIfNeeded();
     _loadVirtualCard();
   }
@@ -96,12 +77,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     });
   }
 
-  void _loadTransactionHistory() {
-    setState(() {
-      _transactionHistory = EMVTransactionService.getTransactionHistory();
-    });
-  }
-
   Future<void> _createVirtualCardIfNeeded() async {
     final existingCard = EMVTransactionService.getVirtualCard();
     if (existingCard == null && _storedResponses.isNotEmpty) {
@@ -114,12 +89,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
   }
 
-  String _formatTimestamp(DateTime timestamp) {
-    return '${timestamp.day}/${timestamp.month}/${timestamp.year} '
-        '${timestamp.hour.toString().padLeft(2, '0')}:'
-        '${timestamp.minute.toString().padLeft(2, '0')}';
-  }
-
   void _loadStoredDataAndBuildCache() {
     setState(() {
       final fixedData = StorageService.getFixedEMVData();
@@ -129,7 +98,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
         _storedCardType = fixedData['cardType'] as String?;
         _isRupayCard = _storedCardType == 'RUPAY';
         _isMasterCard = _storedCardType == 'MASTERCARD';
-        _hasStoredData = _storedResponses.isNotEmpty;
 
         // Check if this is $50 focused data
         final focusedAmount = fixedData['focusedAmount'] as String?;
@@ -202,61 +170,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
   }
 
   void _logDebug(String message) {
-    if (_debugMode) {
-      final timestamp = DateTime.now().toString().substring(11, 23);
-      setState(() {
-        _debugLogs.add('[$timestamp] $message');
-        // Keep only last 50 logs
-        if (_debugLogs.length > 50) {
-          _debugLogs.removeAt(0);
-        }
-      });
-    }
     debugPrint(message);
-  }
-
-  void _testAmountParsing() {
-    _logDebug('🧪 TESTING AMOUNT PARSING WITH REAL SCENARIOS');
-
-    // Test different amount formats based on your logs
-    final testAmounts = {
-      // Your actual detected values
-      '000000000076': '\$0.76 (76 cents)', // $76 scenario
-      '000000000001': '\$0.01 (1 cent)', // $100 scenario (wrong detection)
-
-      // Expected correct values for common amounts
-      '000000007600': '\$76.00 (7600 cents)', // Correct $76
-      '000000010000': '\$100.00 (10000 cents)', // Correct $100
-      '000000005000': '\$50.00 (5000 cents)',
-      '000000002500': '\$25.00 (2500 cents)',
-      '000000001000': '\$10.00 (1000 cents)',
-      '000000000500': '\$5.00 (500 cents)',
-      '000000000100': '\$1.00 (100 cents)',
-
-      // Binary format tests
-      '00001DCC': '\$76.00 (7600 in binary)', // 7600 in hex
-      '00002710': '\$100.00 (10000 in binary)', // 10000 in hex
-    };
-
-    for (final entry in testAmounts.entries) {
-      final hex = entry.key;
-      final expected = entry.value;
-
-      try {
-        // Simulate amount parsing
-        final amountInCents = int.parse(hex, radix: 16);
-        final dollars = amountInCents ~/ 100;
-        final cents = amountInCents % 100;
-        final formatted = '\$${dollars}.${cents.toString().padLeft(2, '0')}';
-
-        _logDebug(
-            '🧪 $hex → $amountInCents cents → $formatted (expected: $expected)');
-      } catch (e) {
-        _logDebug('🧪 ❌ $hex → ERROR: $e');
-      }
-    }
-
-    _showSnackBar('Enhanced amount parsing test completed - check debug logs');
   }
 
   Future<void> _updateAndroidResponseCache() async {
@@ -292,194 +206,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
           '🔍 Checking cache for GPO: ${_storedResponses.containsKey('GPO')}');
     } catch (e) {
       debugPrint('❌ Failed to update Android response cache: $e');
-    }
-  }
-
-  void _buildResponseCache() {
-    _responseCache.clear();
-
-    if (_storedResponses.isEmpty) return;
-
-    print(
-        '🔧 Building response cache for ${_isRupayCard ? 'RuPay' : 'Visa'} card...');
-
-    if (_storedResponses.containsKey('READ_RECORD_3_SFI1')) {
-      _responseCache['00B2030C00'] = _storedResponses['READ_RECORD_3_SFI1']!;
-      print(
-          '🎯 CRITICAL VISA COMMAND CACHED: 00B2030C00 -> READ_RECORD_3_SFI1');
-      print('🎯 Response: ${_storedResponses['READ_RECORD_3_SFI1']}');
-    } else {
-      print('❌ CRITICAL: READ_RECORD_3_SFI1 not found in stored responses!');
-      print(
-          'Available keys: ${_storedResponses.keys.where((k) => k.contains('SFI1')).join(', ')}');
-    }
-
-    // Cache PPSE command (same for both cards)
-    final ppseCommand = '00A404000E325041592E5359532E444446303100';
-    if (_storedResponses.containsKey('PPSE')) {
-      _responseCache[ppseCommand] = _storedResponses['PPSE']!;
-    }
-
-    // Cache AID command based on card type
-    if (_storedResponses.containsKey('AID')) {
-      if (_isRupayCard) {
-        // RuPay AID commands
-        _responseCache['00A4040008A000000524101000'] = _storedResponses['AID']!;
-        _responseCache['00A4040008A000000524101100'] = _storedResponses['AID']!;
-        _responseCache['00A4040008A000000524102000'] = _storedResponses['AID']!;
-      } else if (_isMasterCard) {
-        // MasterCard AID commands
-        _responseCache['00A4040007A000000004101000'] = _storedResponses['AID']!;
-        _responseCache['00A4040007A000000004220300'] = _storedResponses['AID']!;
-        _responseCache['00A4040007A000000004306000'] = _storedResponses['AID']!;
-        _responseCache['00A4040007A000000004301000'] =
-            _storedResponses['AID']!; // Cirrus
-      } else {
-        // Visa AID command
-        _responseCache['00A4040007A000000003101000'] = _storedResponses['AID']!;
-      }
-    }
-
-    // Cache GPO pattern
-    if (_storedResponses.containsKey('GPO')) {
-      _responseCache['80A8'] = _storedResponses['GPO']!; // Pattern for any GPO
-    }
-
-    if (_isMasterCard) {
-      var exactResponsesCached = 0;
-
-      // Cache EXACT pattern-based responses (highest priority)
-      _storedResponses.forEach((key, response) {
-        if (key.startsWith('EXACT_')) {
-          final pattern = key.substring('EXACT_'.length);
-          _responseCache[pattern] = response;
-          exactResponsesCached++;
-          print(
-              '✅ EXACT MasterCard GENERATE AC cached: $pattern -> ${response.substring(0, 16)}...');
-        }
-      });
-
-      // Cache direct EXACT responses
-      final exactACKeys = [
-        'GENERATE_AC_AAC_2',
-        'GENERATE_AC_AAC_3',
-        'GENERATE_AC_ARQC',
-        'GENERATE_AC_TC',
-        'GENERATE_AC_PRIMARY'
-      ];
-
-      for (final key in exactACKeys) {
-        if (_storedResponses.containsKey(key)) {
-          final response = _storedResponses[key]!;
-
-          // Cache with multiple patterns for compatibility
-          if (key == 'GENERATE_AC_AAC_2' ||
-              key == 'GENERATE_AC_AAC_3' ||
-              key == 'GENERATE_AC_PRIMARY') {
-            _responseCache['80AE9000'] = response; // Most common pattern
-          }
-          if (key == 'GENERATE_AC_ARQC') {
-            _responseCache['80AE1000'] = response;
-          }
-          if (key == 'GENERATE_AC_TC') {
-            _responseCache['80AE5000'] = response;
-          }
-
-          exactResponsesCached++;
-          print('✅ EXACT MasterCard GENERATE AC cached: $key');
-        }
-      }
-
-      if (exactResponsesCached > 0) {
-        print(
-            '🔐 EXACT GENERATE AC responses ready: $exactResponsesCached cached');
-      } else {
-        print('⚠️ No EXACT GENERATE AC responses found - will use fallbacks');
-      }
-    }
-
-    // Cache READ RECORD commands (same for both cards)
-    final readRecordMappings = {
-      // SFI 1 records - CRITICAL FOR VISA
-      'READ_RECORD_1_SFI1': '00B2010C00',
-      'READ_RECORD_2_SFI1': '00B2020C00',
-      'READ_RECORD_3_SFI1': '00B2030C00', // 🎯 YOUR CRITICAL COMMAND
-      'READ_RECORD_4_SFI1': '00B2040C00',
-      'READ_RECORD_5_SFI1': '00B2050C00',
-      'READ_RECORD_6_SFI1': '00B2060C00',
-
-      // SFI 2 records - existing ones
-      'READ_RECORD_1': '00B2011400',
-      'READ_RECORD_2': '00B2021400',
-      'READ_RECORD_3': '00B2031400',
-      'READ_RECORD_4': '00B2041400',
-      'READ_RECORD_5_SFI2': '00B2051400',
-
-      // SFI 3 records
-      'READ_RECORD_1_SFI3': '00B2011C00',
-      'READ_RECORD_2_SFI3': '00B2021C00',
-      'READ_RECORD_3_SFI3': '00B2031C00',
-      'READ_RECORD_4_SFI3': '00B2041C00',
-      'READ_RECORD_5_SFI3': '00B2051C00',
-      'READ_RECORD_6_SFI3': '00B2061C00',
-
-      // SFI 4 records
-      'READ_RECORD_1_SFI4': '00B2012400',
-      'READ_RECORD_2_SFI4': '00B2022400',
-      'READ_RECORD_3_SFI4': '00B2032400',
-      'READ_RECORD_4_SFI4': '00B2042400',
-
-      // SFI 5 records
-      'READ_RECORD_1_SFI5': '00B2012C00',
-      'READ_RECORD_2_SFI5': '00B2022C00',
-
-      // SFI 6 records
-      'READ_RECORD_1_SFI6': '00B2013400',
-
-      // SFI 7 records
-      'READ_RECORD_1_SFI7': '00B2013C00',
-    };
-
-    readRecordMappings.forEach((storageKey, command) {
-      if (_storedResponses.containsKey(storageKey)) {
-        _responseCache[command] = _storedResponses[storageKey]!;
-
-        if (command == '00B2030C00') {
-          print('🎯 VERIFIED: Critical VISA command cached: $command');
-          print('🎯 Full response: ${_storedResponses[storageKey]}');
-        } else {
-          print('✅ Read record cached: $command -> $storageKey');
-        }
-      }
-    });
-
-    if (_storedCardType == 'VISA' || _storedCardType == null) {
-      _buildVisaEnhancedCache();
-    }
-
-    print('✅ Response cache built: ${_responseCache.length} commands cached');
-
-    if (_responseCache.containsKey('00B2030C00')) {
-      print('🎯 VERIFICATION SUCCESS: 00B2030C00 is ready for POS interaction');
-      print(
-          '🎯 Response length: ${_responseCache['00B2030C00']!.length} characters');
-    } else {
-      print('❌ CRITICAL ERROR: 00B2030C00 not found in cache!');
-      print(
-          'Available commands: ${_responseCache.keys.where((k) => k.startsWith('00B2')).join(', ')}');
-    }
-
-    if (_isMasterCard) {
-      print('🔍 MasterCard EXACT GENERATE AC coverage:');
-      final acPatterns = ['80AE9000', '80AE1000', '80AE5000'];
-      acPatterns.forEach((pattern) {
-        if (_responseCache.containsKey(pattern)) {
-          print(
-              '  ✅ $pattern (EXACT) -> ${_responseCache[pattern]!.substring(0, 16)}...');
-        } else {
-          print('  ⚠️ $pattern -> No exact response available');
-        }
-      });
     }
   }
 
@@ -549,98 +275,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
 
     return baseResponse;
-  }
-
-  void _debugVisaCommand() {
-    debugPrint('=== VISA COMMAND DEBUG ===');
-    debugPrint('Card Type: $_storedCardType');
-    debugPrint('Stored Responses Count: ${_storedResponses.length}');
-    debugPrint('Response Cache Count: ${_responseCache.length}');
-
-    // Check if your command is stored
-    if (_storedResponses.containsKey('READ_RECORD_3_SFI1')) {
-      final response = _storedResponses['READ_RECORD_3_SFI1']!;
-      debugPrint('✅ READ_RECORD_3_SFI1 stored: $response');
-    } else {
-      debugPrint('❌ READ_RECORD_3_SFI1 NOT FOUND in stored responses');
-      debugPrint(
-          'Available SFI1 keys: ${_storedResponses.keys.where((k) => k.contains('SFI1')).join(', ')}');
-    }
-
-    // Check if your command is cached
-    if (_responseCache.containsKey('00B2030C00')) {
-      final response = _responseCache['00B2030C00']!;
-      debugPrint('✅ 00B2030C00 cached: $response');
-
-      // Verify it matches your expected response
-      if (response == '700A9F0702C0805F280203569000') {
-        debugPrint('🎯 PERFECT MATCH: Response matches your card data');
-      } else {
-        debugPrint(
-            '⚠️ MISMATCH: Expected 700A9F0702C0805F280203569000, got $response');
-      }
-    } else {
-      debugPrint('❌ 00B2030C00 NOT FOUND in response cache');
-      debugPrint(
-          'Available READ commands: ${_responseCache.keys.where((k) => k.startsWith('00B2')).join(', ')}');
-    }
-
-    debugPrint('=== END VISA DEBUG ===');
-  }
-
-  void _buildVisaEnhancedCache() {
-    if (!(_storedCardType == 'VISA' || _storedCardType == null)) return;
-
-    print('🏦 Building enhanced VISA response cache...');
-
-    // Enhanced VISA SFI 1 records (including your required command)
-    final visaSfi1Mappings = {
-      'READ_RECORD_1_SFI1': '00B2010C00',
-      'READ_RECORD_2_SFI1': '00B2020C00',
-      'READ_RECORD_3_SFI1': '00B2030C00', // YOUR REQUIRED COMMAND
-      'READ_RECORD_4_SFI1': '00B2040C00',
-      'READ_RECORD_5_SFI1': '00B2050C00',
-      'READ_RECORD_6_SFI1': '00B2060C00',
-    };
-
-    visaSfi1Mappings.forEach((storageKey, command) {
-      if (_storedResponses.containsKey(storageKey)) {
-        _responseCache[command] = _storedResponses[storageKey]!;
-        print('✅ VISA SFI1 cached: $command -> $storageKey');
-
-        if (command == '00B2030C00') {
-          print('🎯 REQUIRED VISA COMMAND CACHED: $command');
-        }
-      }
-    });
-
-    // Enhanced VISA SFI 3 records
-    final visaSfi3Mappings = {
-      'READ_RECORD_1_SFI3': '00B2011C00',
-      'READ_RECORD_2_SFI3': '00B2021C00',
-      'READ_RECORD_3_SFI3': '00B2031C00',
-      'READ_RECORD_4_SFI3': '00B2041C00',
-      'READ_RECORD_5_SFI3': '00B2051C00',
-      'READ_RECORD_6_SFI3': '00B2061C00',
-    };
-
-    visaSfi3Mappings.forEach((storageKey, command) {
-      if (_storedResponses.containsKey(storageKey)) {
-        _responseCache[command] = _storedResponses[storageKey]!;
-        print('✅ VISA SFI3 cached: $command -> $storageKey');
-      }
-    });
-
-    // VISA SFI 7 (advanced)
-    if (_storedResponses.containsKey('READ_RECORD_1_SFI7')) {
-      _responseCache['00B2013C00'] = _storedResponses['READ_RECORD_1_SFI7']!;
-      print('✅ VISA SFI7 cached: 00B2013C00');
-    }
-
-    final visaCommandCount =
-        visaSfi1Mappings.length + visaSfi3Mappings.length + 1;
-    print(
-        '🏦 VISA enhanced cache built: $visaCommandCount additional commands');
   }
 
   Future<void> _initializeHCE() async {
@@ -1319,7 +953,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     setState(() {
       _transactionProgress = 'Processing: $completedStep completed';
       _progressPercentage = progress;
-      _remainingSteps = remainingSteps;
     });
 
     // Special handling for VISA critical command
@@ -1481,11 +1114,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
 
     if (normalizedCommand.startsWith('80A8')) {
-      _lastGPOCommand = normalizedCommand;
       _logDebug(
           '🔍 GPO Command received: ${normalizedCommand.substring(0, 20)}...');
       _logDebug('🔍 GPO Length: ${normalizedCommand.length} chars');
-      _logDebug('🔍 Dynamic Mode: ${_dynamicMode ? "ENABLED" : "DISABLED"}');
     }
 
     if (normalizedCommand.isEmpty) {
@@ -1595,106 +1226,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     });
   }
 
-  Future<void> _storeAndNavigateWithCardType(
-      Map<String, String> responses, String cardType) async {
-    try {
-      responses['CARD_TYPE'] = cardType;
-
-      // Use focused $50 storage for VISA
-      if (cardType == 'VISA') {
-        await StorageService.storeVisa50Data(responses);
-      } else {
-        await StorageService.storeFixedEMVData(responses);
-      }
-
-      final cardDetails = StorageService.extractCardDetails(responses);
-      await EMVTransactionService.createVirtualCard(
-          responses, cardType, cardDetails);
-
-      debugPrint('$cardType \$50 focused data stored successfully!');
-
-      await Future.delayed(const Duration(seconds: 2));
-
-      if (mounted) {
-        Navigator.pop(context, true);
-      }
-    } catch (e) {
-      debugPrint('Error storing $cardType \$50 data: $e');
-    }
-  }
-
-  String? _getVisaAmountSpecificResponse(
-      String command, String detectedAmount) {
-    try {
-      final amountValue = double.parse(detectedAmount);
-
-      // Use proven responses for $100+ (your working system)
-      if (amountValue >= 100.0) {
-        return _responseCache[command];
-      }
-
-      // For lower amounts, try extended response
-      final baseResponse = _responseCache[command];
-      if (baseResponse != null && amountValue < 100.0) {
-        return _extendResponseForLowerAmount(
-            baseResponse, command, detectedAmount);
-      }
-    } catch (e) {
-      debugPrint('Error in amount-specific response: $e');
-    }
-
-    return null;
-  }
-
-  String? _extendResponseForLowerAmount(
-      String baseResponse, String command, String detectedAmount) {
-    if (command.startsWith('00B2') && baseResponse.length == 178) {
-      // 89 bytes
-      // Extend to 146 bytes for lower amounts (matches your debug log analysis)
-      final extendedData =
-          'E31CBA8EDAA4330D50EB91158117D434096D4ECC5102710F0C03802DD1CC2ECE705E722F9B52FA69E63E1CAF6779CB620CB1000003010001';
-      return baseResponse.substring(0, baseResponse.length - 4) +
-          extendedData +
-          '9000';
-    }
-
-    return baseResponse; // Keep original if no extension needed
-  }
-
-  void _clearInteractions() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Clear Fast Response Log'),
-        content: const Text('Clear all logged interactions?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Clear'),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      await StorageService.clearPOSInteractions();
-      setState(() {
-        _interactions.clear();
-        _totalCommands = 0;
-        _matchedRequests = 0;
-        _unhandledRequests = 0;
-        _postAIDCommands = 0;
-        _visaAIDSelected = false;
-      });
-      _showSnackBar('🗑️ Fast response log cleared');
-    }
-  }
-
   String? _handleVisaCommandOptimized(
       String normalizedCommand, DateTime startTime) {
     // OPTIMIZED: VISA-specific command handling for maximum speed
@@ -1738,51 +1269,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
 
     return null; // Let normal processing handle it
-  }
-
-  String _getEnhancedCommandDescription(String normalizedCommand) {
-    // Enhanced descriptions for VISA commands
-    if (normalizedCommand == '00B2030C00') {
-      return '🎯 VISA Required Command → SFI 1, Record 3';
-    }
-
-    // VISA SFI 1 commands
-    if (normalizedCommand.startsWith('00B2') &&
-        normalizedCommand.endsWith('0C00')) {
-      final record = normalizedCommand.substring(4, 6);
-      return '🏦 VISA SFI 1 → Record $record';
-    }
-
-    // VISA SFI 3 commands
-    if (normalizedCommand.startsWith('00B2') &&
-        normalizedCommand.endsWith('1C00')) {
-      final record = normalizedCommand.substring(4, 6);
-      return '🏦 VISA SFI 3 → Record $record';
-    }
-
-    // Fall back to existing description
-    return _getCommandDescription(normalizedCommand);
-  }
-
-  void _debugGenerateACCache() {
-    if (!_isMasterCard) return;
-
-    print('=== GENERATE AC DEBUG INFO ===');
-    print('Stored Responses with GENERATE AC:');
-    _storedResponses.forEach((key, value) {
-      if (key.contains('GENERATE_AC') || key.contains('AC_PATTERN')) {
-        print('  $key -> ${value.substring(0, 20)}...');
-      }
-    });
-
-    print('Response Cache with GENERATE AC patterns:');
-    _responseCache.forEach((key, value) {
-      if (key.startsWith('80AE')) {
-        print('  $key -> ${value.substring(0, 20)}...');
-      }
-    });
-
-    print('=== END DEBUG INFO ===');
   }
 
 // ENHANCED: More robust compatible response generation
@@ -1852,29 +1338,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     print(
         '⚠️ Generating compatible GENERATE AC response for pattern: $pattern');
     return _generateCompatibleACResponse(pattern);
-  }
-
-  String _getCommandDescription(String normalizedCommand) {
-    if (_isPPSECommand(normalizedCommand)) {
-      return '✅ PPSE → Payment Systems Available';
-    } else if (_isCardSpecificAIDCommand(normalizedCommand)) {
-      return _isMasterCard
-          ? '✅ MasterCard AID → Application Selected'
-          : _isRupayCard
-              ? '✅ RuPay AID → Application Selected'
-              : '✅ Visa AID → Application Selected';
-    } else if (normalizedCommand.startsWith('80A8')) {
-      return _isMasterCard
-          ? '✅ MasterCard GPO → Processing Options'
-          : _isRupayCard
-              ? '✅ RuPay GPO → Processing Options'
-              : '✅ Visa GPO → Processing Options';
-    } else if (normalizedCommand.startsWith('80AE')) {
-      return '✅ MasterCard GENERATE AC → Cryptogram';
-    } else if (normalizedCommand.startsWith('00B2')) {
-      return '✅ READ RECORD Response';
-    }
-    return '✅ Cached Response';
   }
 
   bool isAIDCommand(String normalizedCommand) {
@@ -1998,23 +1461,11 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     setState(() {
       _interactions.insert(0, interaction);
-      _totalCommands++;
-      if (isMatched) {
-        _matchedRequests++;
-      } else {
-        _unhandledRequests++;
-      }
       _currentSequence = description;
     });
 
     // Store interaction asynchronously
     StorageService.storePOSInteraction(interaction);
-  }
-
-  // Fast command detection methods
-  bool _isPPSECommand(String normalizedCommand) {
-    return normalizedCommand.startsWith('00A404') &&
-        normalizedCommand.contains('325041592E5359532E4444463031');
   }
 
   void _onHCEDeactivated(Map<String, dynamic> args) {
@@ -2089,9 +1540,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
       setState(() {
         _isHCEActive = true;
         _visaAIDSelected = false;
-        _postAIDCommands = 0;
-        _transactionStep = 0;
-        _expectedNextCommand = 'PPSE';
         _deactivationPrevented = false;
         _currentSequence = _isMasterCard
             ? 'MasterCard Mode - Ready for POS interaction...'
@@ -2142,31 +1590,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
     );
-  }
-
-  String _buildSFICoverageText() {
-    final sfiCounts = <int, int>{};
-
-    // Count commands by SFI
-    _responseCache.keys
-        .where((key) => key.startsWith('00B2'))
-        .forEach((command) {
-      if (command.length >= 8) {
-        try {
-          final p2 = int.parse(command.substring(6, 8), radix: 16);
-          final sfi = (p2 >> 3) & 0x1F;
-          sfiCounts[sfi] = (sfiCounts[sfi] ?? 0) + 1;
-        } catch (e) {
-          // Ignore parsing errors
-        }
-      }
-    });
-
-    if (sfiCounts.isEmpty) return 'No READ RECORD commands cached';
-
-    return sfiCounts.entries
-        .map((entry) => 'SFI ${entry.key}: ${entry.value} records')
-        .join(', ');
   }
 
   void _showEditCardDialog() {
@@ -2306,525 +1729,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
     );
   }
 
-  Widget _buildStatusCard() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // HCE Support Status
-            Row(
-              children: [
-                Icon(
-                  _isHCESupported ? Icons.check_circle : Icons.error,
-                  color: _isHCESupported ? Colors.green : Colors.red,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'HCE Support: ${_isHCESupported ? 'Available' : 'Not Available'}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ],
-            ),
-
-            // POS Mode Status with Connection Stability
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(
-                  _isHCEActive ? Icons.wifi_protected_setup : Icons.flash_off,
-                  color: _isHCEActive
-                      ? (_deactivationPrevented ? Colors.orange : Colors.blue)
-                      : Colors.grey,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'POS Mode: ${_isHCEActive ? (_deactivationPrevented ? 'Protected Active' : 'Active with Stability') : 'Inactive'}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ],
-            ),
-
-            // Card Type and Protection Status
-            if (_storedCardType != null) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(
-                    Icons.shield,
-                    color: _isMasterCard
-                        ? Colors.red
-                        : _isRupayCard
-                            ? Colors.orange
-                            : Colors.blue,
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: _isMasterCard
-                          ? Colors.red[100]
-                          : _isRupayCard
-                              ? Colors.orange[100]
-                              : Colors.blue[100],
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '🛡️ $_storedCardType Card (Connection Protected)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: _isMasterCard
-                            ? Colors.red[800]
-                            : _isRupayCard
-                                ? Colors.orange[800]
-                                : Colors.blue[800],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-
-            // Current Status with Connection Info
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: _isHCEActive
-                    ? (_deactivationPrevented
-                        ? Colors.orange[50]
-                        : Colors.blue[50])
-                    : Colors.grey[100],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: _isHCEActive
-                      ? (_deactivationPrevented
-                          ? Colors.orange[200]!
-                          : Colors.blue[200]!)
-                      : Colors.grey[300]!,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _deactivationPrevented
-                        ? '🔒 Protected Status:'
-                        : '🛡️ Current Status:',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _currentSequence,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  if (_isHCEActive) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.green[100],
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(Icons.wifi_protected_setup,
-                              size: 14, color: Colors.green),
-                          SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              'Connection Stability: ACTIVE - Prevents early disconnection',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.green,
-                                  fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (_isHCEActive) ...[
-              const SizedBox(height: 16),
-              const LinearProgressIndicator(
-                backgroundColor: Colors.blue,
-                valueColor: AlwaysStoppedAnimation<Color>(Colors.green),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCacheStatusCard() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '🗂️ Response Cache Status:',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: _responseCache.isNotEmpty
-                    ? Colors.green[50]
-                    : Colors.orange[50],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: _responseCache.isNotEmpty
-                      ? Colors.green[200]!
-                      : Colors.orange[200]!,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        _responseCache.isNotEmpty
-                            ? Icons.check_circle
-                            : Icons.warning,
-                        color: _responseCache.isNotEmpty
-                            ? Colors.green
-                            : Colors.orange,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${_responseCache.length} cached responses available',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                          color: _responseCache.isNotEmpty
-                              ? Colors.green[800]
-                              : Colors.orange[800],
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  // POS requested commands status
-                  const SizedBox(height: 8),
-                  const Text(
-                    'POS Requested Commands:',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-
-                  // Check for specific POS commands
-                  Row(
-                    children: [
-                      Icon(
-                        _responseCache.containsKey('00B2012400')
-                            ? Icons.check
-                            : Icons.close,
-                        color: _responseCache.containsKey('00B2012400')
-                            ? Colors.green
-                            : Colors.red,
-                        size: 14,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '00B2012400 (NEW: SFI 4, Record 1)',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: _responseCache.containsKey('00B2012400')
-                              ? Colors.green[700]
-                              : Colors.red[700],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      Icon(
-                        _responseCache.containsKey('00B2050C00')
-                            ? Icons.check
-                            : Icons.close,
-                        color: _responseCache.containsKey('00B2050C00')
-                            ? Colors.green
-                            : Colors.red,
-                        size: 14,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '00B2050C00 (PREV: SFI 1, Record 5)',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: _responseCache.containsKey('00B2050C00')
-                              ? Colors.green[700]
-                              : Colors.red[700],
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  if (_responseCache.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Available SFI Coverage:',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _buildSFICoverageText(),
-                      style: const TextStyle(fontSize: 10),
-                    ),
-                  ] else ...[
-                    const SizedBox(height: 8),
-                    const Text(
-                      '⚠️ No stored EMV data found. Read a card first to enable POS requests.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatisticsCard() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Fixed Fast Response Statistics:',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _buildStatCard('Total', _totalCommands, Colors.blue),
-                _buildStatCard('Matched', _matchedRequests, Colors.green),
-                _buildStatCard('Unhandled', _unhandledRequests, Colors.red),
-              ],
-            ),
-            if (_postAIDCommands > 0) ...[
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _buildStatCard('Post-AID', _postAIDCommands, Colors.purple),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStatCard(String label, int value, Color color) {
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            value.toString(),
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: color,
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            color: color,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildControlButtons() {
-    return Row(
-      children: [
-        Expanded(
-          child: ElevatedButton.icon(
-            onPressed: _isHCESupported && !_isHCEActive ? _startHCE : null,
-            icon: Icon(_isMasterCard
-                ? Icons.credit_card
-                : _isRupayCard
-                    ? Icons.shield
-                    : Icons.flash_on),
-            label: Text(_isMasterCard
-                ? 'Start MasterCard Mode'
-                : _isRupayCard
-                    ? 'Start RuPay Mode'
-                    : 'Start Visa Mode'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _isHCEActive
-                  ? Colors.grey
-                  : _isMasterCard
-                      ? Colors.red
-                      : _isRupayCard
-                          ? Colors.orange
-                          : Colors.green,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: ElevatedButton.icon(
-            onPressed:
-                _isHCEActive && !_deactivationPrevented ? _stopHCE : null,
-            icon: const Icon(Icons.stop),
-            label: Text(_deactivationPrevented ? 'Protected' : 'Stop'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: (!_isHCEActive || _deactivationPrevented)
-                  ? Colors.grey
-                  : Colors.red,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        ElevatedButton.icon(
-          onPressed: _interactions.isNotEmpty ? _clearInteractions : null,
-          icon: const Icon(Icons.clear),
-          label: const Text('Clear'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildInteractionsList() {
-    if (_interactions.isEmpty) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(32.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.flash_on, size: 64, color: Colors.grey),
-              const SizedBox(height: 16),
-              const Text(
-                '⚡ Fixed Fast Response Mode Ready',
-                style: TextStyle(fontSize: 16, color: Colors.grey),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _isHCEActive
-                    ? '🚀 Listening with fixed hex processing\n'
-                        '⚡ Response cache: ${_responseCache.length} entries\n'
-                        '🔧 Fixed normalization and immediate responses'
-                    : '▶️ Start fixed fast mode for optimized performance\n'
-                        '📊 Pre-computed responses ready\n'
-                        '🔍 Fixed hex processing and instant analysis',
-                style: const TextStyle(color: Colors.grey, fontSize: 12),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              '📋 Fast Response Log:',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.blue[100],
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                '${_interactions.length} logged',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.blue[800],
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: 400,
-          child: ListView.builder(
-            itemCount: _interactions.length,
-            itemBuilder: (context, index) {
-              final interaction = _interactions[index];
-
-              Color cardColor =
-                  interaction.isMatched ? Colors.green[50]! : Colors.red[50]!;
-              IconData iconData =
-                  interaction.isMatched ? Icons.flash_on : Icons.warning;
-              Color iconColor =
-                  interaction.isMatched ? Colors.green : Colors.red;
-
-              return Card(
-                margin: const EdgeInsets.only(bottom: 4),
-                color: cardColor,
-                child: ListTile(
-                  dense: true,
-                  leading: CircleAvatar(
-                    backgroundColor: iconColor.withOpacity(0.2),
-                    radius: 16,
-                    child: Icon(iconData, color: iconColor, size: 16),
-                  ),
-                  title: Text(
-                    '${index + 1}. ${interaction.commandDescription}',
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Text(
-                    '${interaction.timestamp.hour.toString().padLeft(2, '0')}:'
-                    '${interaction.timestamp.minute.toString().padLeft(2, '0')}:'
-                    '${interaction.timestamp.second.toString().padLeft(2, '0')}.'
-                    '${interaction.timestamp.millisecond.toString().padLeft(3, '0')} - '
-                    '${interaction.isMatched ? "⚡ Fast" : "⚠️ Unhandled"}',
-                    style: const TextStyle(fontSize: 10),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildDetectionDetailRow(String label, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -2845,144 +1749,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildDebugSection() {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Text(
-                  '🔧 Enhanced Debug Information:',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const Spacer(),
-                Switch(
-                  value: _debugMode,
-                  onChanged: (value) {
-                    setState(() {
-                      _debugMode = value;
-                    });
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text('Stored Responses: ${_storedResponses.length}'),
-            Text('Response Cache: ${_responseCache.length}'),
-            Text('Card Type: ${_storedCardType ?? "Unknown"}'),
-            Text('Dynamic Mode: ${_dynamicMode ? "Enabled" : "Disabled"}'),
-            if (_lastGPOCommand != null) ...[
-              const SizedBox(height: 12),
-              const Text(
-                '📥 Last GPO Command:',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-              ),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.grey[100],
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: SelectableText(
-                  _lastGPOCommand!,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 10),
-                ),
-              ),
-            ],
-            if (_lastDetectionAttempt != null) ...[
-              const SizedBox(height: 12),
-              const Text(
-                '🔍 Last Detection Attempt:',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-              ),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.blue[50],
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Status: ${_lastDetectionAttempt!['status']}',
-                        style: const TextStyle(fontSize: 11)),
-                    Text(
-                        'Amount: ${_lastDetectionAttempt!['amount'] ?? "Not detected"}',
-                        style: const TextStyle(fontSize: 11)),
-                    Text(
-                        'Currency: ${_lastDetectionAttempt!['currency'] ?? "Not detected"}',
-                        style: const TextStyle(fontSize: 11)),
-                    Text(
-                        'Strategy: ${_lastDetectionAttempt!['strategy'] ?? "Unknown"}',
-                        style: const TextStyle(fontSize: 11)),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _debugPrintStoredResponses,
-                    child: const Text('Print Debug Info'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: _testAmountParsing,
-                    child: const Text('Test Amount Parsing'),
-                  ),
-                ),
-              ],
-            ),
-            if (_debugMode && _debugLogs.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              const Text(
-                '📋 Debug Logs:',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-              ),
-              Container(
-                height: 200,
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: SingleChildScrollView(
-                  child: SelectableText(
-                    _debugLogs.join('\n'),
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 10,
-                      color: Colors.green,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: () {
-                  setState(() {
-                    _debugLogs.clear();
-                  });
-                },
-                child: const Text('Clear Logs'),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -3189,343 +1955,6 @@ class _POSModeScreenState extends State<POSModeScreen> {
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEnhancedDynamicPOSMode() {
-    final virtualCard = EMVTransactionService.getVirtualCard();
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.psychology, // Smart brain icon
-                  color: _isMasterCard
-                      ? Colors.red
-                      : _isRupayCard
-                          ? Colors.orange
-                          : Colors.blue,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '🧠 Smart POS-Aware Dynamic Detection',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 12),
-
-            // Smart Virtual Card Display
-            if (virtualCard != null) ...[
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: _isMasterCard
-                        ? [Colors.red[400]!, Colors.red[600]!]
-                        : _isRupayCard
-                            ? [Colors.orange[400]!, Colors.orange[600]!]
-                            : [Colors.blue[400]!, Colors.blue[600]!],
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.psychology, color: Colors.white),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${virtualCard.cardType} Smart POS-Aware Card',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Learns POS behavior and matches Terminal Transaction Qualifiers',
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Perfect Match: \$100+ | Smart Match: \$25-\$99 | Auto Match: <\$25',
-                      style: TextStyle(
-                        color: Colors.white60,
-                        fontSize: 10,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Analyzes POS TTQ patterns for maximum compatibility',
-                      style: TextStyle(
-                        color: Colors.white60,
-                        fontSize: 10,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: const Text(
-                            'SMART POS MATCHING',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 8,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Used ${virtualCard.transactionCount} times',
-                          style: const TextStyle(
-                            color: Colors.white60,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
-
-            // Smart instructions with TTQ matching information
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.grey[100],
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '🧠 Smart POS-Aware Amount Detection:',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '1. Click "Start Universal Mode"\n'
-                    '2. POS operator enters amount and starts reading\n'
-                    '3. Present phone to POS terminal\n'
-                    '4. App analyzes POS Terminal Transaction Qualifiers (TTQ)\n'
-                    '5. Automatically matches POS security requirements\n'
-                    '6. Perfect compatibility with your specific POS model\n'
-                    '7. Higher success rate than standard detection',
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // TTQ Matching levels
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.green[50],
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.green[200]!),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.check_circle,
-                                size: 14, color: Colors.green[600]),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Perfect POS Match (Highest Success Rate):',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.green[700],
-                                  fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          '✅ \$100+ amounts with TTQ 36804000 (Your proven pattern)',
-                          style: TextStyle(fontSize: 10, color: Colors.green),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 8),
-
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.blue[50],
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.blue[200]!),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.speed,
-                                size: 14, color: Colors.blue[600]),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Smart Match (Optimized):',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: Colors.blue[700],
-                                  fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          '⚡ \$25-\$99 amounts with TTQ 36C04000 (Your \$75 pattern)',
-                          style: TextStyle(fontSize: 10, color: Colors.blue),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 8),
-
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.orange[50],
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.orange[200]!),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.auto_awesome,
-                            size: 14, color: Colors.orange[600]),
-                        const SizedBox(width: 4),
-                        const Expanded(
-                          child: Text(
-                            'Auto Match: <\$25 amounts with TTQ 36404000 (Basic security)',
-                            style: TextStyle(
-                                fontSize: 10,
-                                color: Colors.orange,
-                                fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAmountDetectionHistory() {
-    final recentDetections = _transactionHistory
-        .where((t) =>
-            t.transactionId.startsWith('DYN_') ||
-            t.transactionId.startsWith('POS_AUTO_'))
-        .take(5)
-        .toList();
-
-    if (recentDetections.isEmpty) return const SizedBox.shrink();
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '📊 Recent Amount Detections',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
-            ...recentDetections
-                .map((transaction) => Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.green[50],
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.green[200]!),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.auto_awesome,
-                              color: Colors.green[600], size: 18),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Detected: \${transaction.amount} ${transaction.currency}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14),
-                                ),
-                                Text(
-                                  '${transaction.merchantName} • ${transaction.commands.length} commands',
-                                  style: const TextStyle(
-                                      fontSize: 12, color: Colors.grey),
-                                ),
-                                Text(
-                                  _formatTimestamp(transaction.timestamp),
-                                  style: const TextStyle(
-                                      fontSize: 11, color: Colors.grey),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.green[100],
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Text(
-                              'AUTO',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.green,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ))
-                .toList(),
-          ],
         ),
       ),
     );

@@ -111,34 +111,6 @@ class EMVHCEService : HostApduService() {
             "1000.00" to "000000100000", // $1000.00
         )
 
-        private val POS_TTQ_MAPPING = mapOf(
-            // High value amounts (>=$100) - Enhanced security
-            "100.00" to "36804000",  // Your working $100 TTQ
-            "150.00" to "36804000",
-            "200.00" to "36804000",
-            "250.00" to "36804000",
-            "300.00" to "36804000",
-            "500.00" to "36804000",
-            "1000.00" to "36804000",
-
-            // Medium value amounts ($25-$99) - Standard security
-            "75.00" to "36C04000",   // Your detected $75 TTQ
-            "50.00" to "36C04000",
-            "40.00" to "36C04000",
-            "30.00" to "36C04000",
-            "25.00" to "36C04000",
-
-            // Low value amounts (<$25) - Basic security
-            "20.00" to "36404000",
-            "15.00" to "36404000",
-            "10.00" to "36404000",
-            "5.00" to "36404000",
-            "2.00" to "36404000",
-            "1.00" to "36404000",
-            "0.50" to "36404000",
-            "0.01" to "36404000",
-        )
-
         fun setMethodChannel(channel: MethodChannel) {
             methodChannel = channel
             Log.d(TAG, "Method channel set")
@@ -1189,21 +1161,6 @@ class EMVHCEService : HostApduService() {
             return String.format("%.2f", dollars)
         }
 
-        private fun getAmountBCD(detectedAmount: String): String {
-            // First try exact template match
-            AMOUNT_TEMPLATES[detectedAmount]?.let { return it }
-
-            // If not in templates, convert dynamically
-            try {
-                val amount = detectedAmount.toDouble()
-                val cents = (amount * 100).toLong()
-                return cents.toString().padStart(12, '0')
-            } catch (e: Exception) {
-                Log.w(TAG, "Amount conversion failed for $detectedAmount, using $100 fallback")
-                return "000000010000" // Fallback to your working $100
-            }
-        }
-
         fun enableUniversalConnectionStability() {
             connectionStabilityMode = true
             commandSequenceActive = true
@@ -1276,99 +1233,6 @@ class EMVHCEService : HostApduService() {
                     disableConnectionStability()
                 }
             }
-        }
-
-        private fun getVisaResponseForAmount(command: String, detectedAmount: String?): String? {
-            // First try existing cache (your proven method - UNCHANGED)
-            val existingResponse = responseCache[command]
-            if (existingResponse != null) {
-                Log.d(TAG, "✅ Using proven cached response for: $command")
-                return existingResponse
-            }
-
-            // NEW: Multi-amount logic only if cache miss
-            if (detectedAmount != null && detectedCardType == "VISA") {
-                return generateVisaAmountSpecificResponse(command, detectedAmount)
-            }
-
-            return null
-        }
-
-        private fun generateVisaAmountSpecificResponse(command: String, detectedAmount: String): String? {
-            try {
-                val amountValue = detectedAmount.toDouble()
-
-                // Your $100+ format (proven working - keep exactly as is)
-                if (amountValue >= 100.0) {
-                    return responseCache[command] // Use your existing perfect responses
-                }
-
-                // For lower amounts, generate extended response
-                if (amountValue < 100.0) {
-                    return generateExtendedVisaResponse(command, detectedAmount)
-                }
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in amount-specific response: $e")
-            }
-
-            return responseCache[command] // Fallback to your proven responses
-        }
-
-        private fun generateExtendedVisaResponse(command: String, detectedAmount: String): String? {
-            val baseResponse = responseCache[command]
-            if (baseResponse == null) return null
-
-            // For amounts < $100, extend the response to match real card behavior
-            return when {
-                command.startsWith("00B2") -> { // READ RECORD commands
-                    extendReadRecordResponse(baseResponse, detectedAmount)
-                }
-                command.startsWith("80A8") -> { // GPO commands
-                    extendGPOResponse(baseResponse, detectedAmount)
-                }
-                else -> baseResponse // Keep other responses unchanged
-            }
-        }
-
-        // ADD this missing function to EMVHCEService.kt companion object
-        private fun extendGPOResponse(baseResponse: String, detectedAmount: String): String {
-            val amountValue = detectedAmount.toDouble()
-
-            // For $100+, keep your proven GPO response unchanged
-            if (amountValue >= 100.0) {
-                return baseResponse
-            }
-
-            // For amounts < $100, check if extension is needed
-            if (amountValue < 100.0 && baseResponse.length <= 178) { // 89 bytes or less
-                Log.d(TAG, "🔧 Extending GPO response for amount: $$detectedAmount")
-
-                // Your base GPO response is perfect, just ensure proper format
-                // Most GPO responses don't need extension, but ensure compatibilit y
-                return baseResponse
-            }
-
-            // Default: return your proven GPO response
-            return baseResponse
-        }
-
-        private fun extendReadRecordResponse(baseResponse: String, detectedAmount: String): String {
-            val amountValue = detectedAmount.toDouble()
-
-            if (amountValue < 100.0 && baseResponse.length == 178) { // 89 bytes * 2
-                // Extend to 146 bytes (292 hex chars) for lower amounts
-                val extendedData = generateExtendedEMVData(detectedAmount)
-                return baseResponse.substring(0, baseResponse.length - 4) + extendedData + "9000"
-            }
-
-            return baseResponse // Keep your working responses unchanged
-        }
-
-        private fun generateExtendedEMVData(detectedAmount: String): String {
-            // Generate the missing 57 bytes (114 hex chars) for lower amounts
-            // This matches the pattern from your debug logs
-            return "E31CBA8EDAA4330D50EB91158117D434096D4ECC5102710F0C03802DD1CC2ECE705E722F9B52FA69E63E1CAF6779CB620CB1000003010001"
         }
     }
 
@@ -1730,112 +1594,5 @@ class EMVHCEService : HostApduService() {
             i += 2
         }
         return data
-    }
-
-    private fun getTTQForAmount(detectedAmount: String): String {
-        // Try exact match first
-        POS_TTQ_MAPPING[detectedAmount]?.let { return it }
-
-        // Determine TTQ based on amount value
-        try {
-            val amount = detectedAmount.toDouble()
-            return when {
-                amount >= 100.0 -> "36804000"  // High value - your working TTQ
-                amount >= 25.0 -> "36C04000"   // Medium value - detected $75 TTQ
-                else -> "36404000"             // Low value - basic TTQ
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "TTQ determination failed for $detectedAmount, using high security")
-            return "36804000" // Fallback to your working $100 TTQ
-        }
-    }
-
-    // NEW: Generate unique Unpredictable Number matching POS pattern
-    private fun generateUniqueUN(): String {
-        val timestamp = System.currentTimeMillis()
-        val random = kotlin.random.Random.nextInt(0, 0xFFFF)
-        val unique = (timestamp and 0xFFFF) or (random.toLong() shl 16)
-        return unique.toString(16).padStart(8, '0').uppercase()
-    }
-
-    private fun extractTTQFromGPO(gpoCommand: String): String? {
-        try {
-            // GPO format: 80A8[P1][P2][Lc][Data]
-            if (gpoCommand.length < 20) return null
-
-            val lcHex = gpoCommand.substring(8, 10)
-            val lc = lcHex.toInt(16)
-
-            if (lc < 10 || gpoCommand.length < 20) return null
-
-            // TTQ is typically at the beginning of PDOL data after 83[len]
-            // Pattern: 80A8[len]83[pdol_len][TTQ][rest...]
-            val dataStart = 14 // After 80A8[P1][P2][Lc]83[len]
-            if (gpoCommand.length >= dataStart + 8) {
-                val extractedTTQ = gpoCommand.substring(dataStart, dataStart + 8)
-                Log.d(TAG, "🔍 Extracted TTQ from POS: $extractedTTQ")
-                return extractedTTQ
-            }
-
-        } catch (e: Exception) {
-            Log.w(TAG, "TTQ extraction failed: $e")
-        }
-
-        return null
-    }
-
-    private fun updateTTQMapping(amount: String, posTTQ: String?) {
-        if (posTTQ != null && posTTQ.length == 8) {
-            Log.d(TAG, "📚 Learning POS behavior: $amount -> $posTTQ")
-            // You could store this in persistent storage for future use
-            // For now, we use it immediately for the current transaction
-        }
-    }
-
-    fun startSmartTransactionWithDetectedAmount(
-        amount: String,
-        currency: String,
-        templateAmount: String,
-        posTTQ: String?
-    ) {
-        val transactionId = "SMART_${System.currentTimeMillis()}"
-        val defaultMerchantName = "Smart POS Terminal"
-
-        currentTransactionId = transactionId
-        transactionAmount = amount
-        merchantName = defaultMerchantName
-        isTransactionMode = true
-        transactionStartTime = System.currentTimeMillis()
-        transactionCommands.clear()
-
-        val currencyName = getCurrencyName(currency)
-        val expectedTTQ = getTTQForAmount(templateAmount)
-        val ttqMatches = posTTQ == expectedTTQ
-
-        Log.d("TAG", "🎯 SMART POS-AWARE TRANSACTION AUTO-STARTED")
-        Log.d("TAG", "🎯 ID: $transactionId")
-        Log.d("TAG", "🎯 Amount: $amount $currencyName")
-
-        Handler(Looper.getMainLooper()).post {
-            try {
-                methodChannel?.invokeMethod("onSmartAmountDetected", mapOf(
-                    "transactionId" to transactionId,
-                    "amount" to amount,
-                    "currency" to currency,
-                    "currencyName" to currencyName,
-                    "merchantName" to merchantName,
-                    "templateAmount" to templateAmount,
-                    "templateAvailable" to AMOUNT_TEMPLATES.containsKey(templateAmount),
-                    "posTTQ" to posTTQ,
-                    "expectedTTQ" to expectedTTQ,
-                    "ttqMatches" to ttqMatches,
-                    "autoDetected" to true,
-                    "detectionType" to "smart_pos_aware",
-                    "timestamp" to System.currentTimeMillis()
-                ))
-            } catch (e: Exception) {
-                Log.e("TAG", "Error notifying Flutter: $e")
-            }
-        }
     }
 }

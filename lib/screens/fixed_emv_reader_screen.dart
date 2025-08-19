@@ -58,8 +58,6 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
   bool _isRupayCard = false;
   bool _isMasterCard = false;
   String? _rupayAID;
-  String? _dynamicRupayGpoCommand;
-  String? _dynamicMasterCardGpoCommand;
 
   static const String RUPAY_AID_DEBIT =
       'A0000005241010'; // Your actual RuPay Debit AID
@@ -523,10 +521,6 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       final gpoApdu = generateMasterCardGpoFromAidSelect(aidDataHex);
       final gpoCommandHex = bytesToHex(gpoApdu);
 
-      setState(() {
-        _dynamicMasterCardGpoCommand = gpoCommandHex;
-      });
-
       debugPrint('🔄 Generated Dynamic MasterCard GPO Command: $gpoCommandHex');
 
       final gpoResult = await _sendAPDUCommand(
@@ -769,10 +763,6 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       // Generate dynamic RuPay GPO command (KEEP YOUR WORKING VERSION)
       final gpoApdu = generateRupayGpoFromAidSelect(aidDataHex);
       final gpoCommandHex = bytesToHex(gpoApdu);
-
-      setState(() {
-        _dynamicRupayGpoCommand = gpoCommandHex;
-      });
 
       debugPrint('🔄 Generated Dynamic RuPay GPO Command: $gpoCommandHex');
 
