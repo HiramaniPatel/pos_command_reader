@@ -148,7 +148,7 @@ class StorageService {
       Map<String, String> responses) {
     final commands = <String, dynamic>{};
 
-    // Standard VISA commands (existing)
+    // Standard VISA commands (EXISTING - DO NOT CHANGE)
     commands['PPSE'] = '00A404000E325041592E5359532E4444463031';
     commands['VISA_AID'] = '00A4040007A0000000031010';
     commands['GPO'] = '80A80000028300';
@@ -156,7 +156,7 @@ class StorageService {
     // Enhanced VISA READ RECORD commands
     final visaReadRecords = <String, String>{};
 
-    // Standard SFI 2 records
+    // Standard SFI 2 records (EXISTING - DO NOT CHANGE)
     for (int i = 1; i <= 5; i++) {
       final key = 'READ_RECORD_$i';
       if (responses.containsKey(key)) {
@@ -165,7 +165,7 @@ class StorageService {
       }
     }
 
-    // VISA-specific SFI 1 records (including your required command)
+    // VISA-specific SFI 1 records (EXISTING - DO NOT CHANGE)
     final visaSfi1Records = {
       'READ_RECORD_1_SFI1': '00B2010C00',
       'READ_RECORD_2_SFI1': '00B2020C00',
@@ -181,7 +181,7 @@ class StorageService {
       }
     });
 
-    // VISA-specific SFI 3 records
+    // VISA-specific SFI 3 records (EXISTING - DO NOT CHANGE)
     final visaSfi3Records = {
       'READ_RECORD_1_SFI3': '00B2011C00',
       'READ_RECORD_2_SFI3': '00B2021C00',
@@ -194,6 +194,20 @@ class StorageService {
     visaSfi3Records.forEach((key, command) {
       if (responses.containsKey(key)) {
         visaReadRecords['SFI3_${key.split('_').last}'] = command;
+      }
+    });
+
+    // NEW: VISA-specific SFI 4 records with new command
+    final visaSfi4Records = {
+      'READ_RECORD_1_SFI4': '00B2012400',
+      'READ_RECORD_2_SFI4': '00B2022400',
+      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 NEW VISA COMMAND
+      'READ_RECORD_4_SFI4': '00B2042400',
+    };
+
+    visaSfi4Records.forEach((key, command) {
+      if (responses.containsKey(key)) {
+        visaReadRecords['SFI4_${key.split('_').last}'] = command;
       }
     });
 
@@ -424,9 +438,9 @@ class StorageService {
       debugPrint(
           'Parsed READ RECORD: Record=$recordNumber, SFI=$sfi, Command=$normalizedCommand');
 
-      // CRITICAL FIX: Enhanced command to storage key mapping
+      // ENHANCED: Command to storage key mapping with NEW VISA command
       final commandToKeyMap = {
-        // SFI 1 records - INCLUDING YOUR CRITICAL COMMAND
+        // SFI 1 records - INCLUDING YOUR CRITICAL COMMAND (EXISTING - DO NOT CHANGE)
         '00B2010C00': 'READ_RECORD_1_SFI1',
         '00B2020C00': 'READ_RECORD_2_SFI1',
         '00B2030C00': 'READ_RECORD_3_SFI1', // 🎯 YOUR REQUIRED COMMAND
@@ -434,14 +448,14 @@ class StorageService {
         '00B2050C00': 'READ_RECORD_5_SFI1',
         '00B2060C00': 'READ_RECORD_6_SFI1',
 
-        // SFI 2 records (your original ones)
+        // SFI 2 records (EXISTING - DO NOT CHANGE)
         '00B2011400': 'READ_RECORD_1',
         '00B2021400': 'READ_RECORD_2',
         '00B2031400': 'READ_RECORD_3',
         '00B2041400': 'READ_RECORD_4',
         '00B2051400': 'READ_RECORD_5_SFI2',
 
-        // SFI 3 records
+        // SFI 3 records (EXISTING - DO NOT CHANGE)
         '00B2011C00': 'READ_RECORD_1_SFI3',
         '00B2021C00': 'READ_RECORD_2_SFI3',
         '00B2031C00': 'READ_RECORD_3_SFI3',
@@ -449,32 +463,35 @@ class StorageService {
         '00B2051C00': 'READ_RECORD_5_SFI3',
         '00B2061C00': 'READ_RECORD_6_SFI3',
 
-        // SFI 4 records
+        // SFI 4 records (EXISTING + NEW)
         '00B2012400': 'READ_RECORD_1_SFI4',
         '00B2022400': 'READ_RECORD_2_SFI4',
-        '00B2032400': 'READ_RECORD_3_SFI4',
+        '00B2032400': 'READ_RECORD_3_SFI4', // 🆕 NEW VISA COMMAND
         '00B2042400': 'READ_RECORD_4_SFI4',
 
-        // SFI 5 records
+        // SFI 5 records (EXISTING - DO NOT CHANGE)
         '00B2012C00': 'READ_RECORD_1_SFI5',
         '00B2022C00': 'READ_RECORD_2_SFI5',
 
-        // SFI 6 records
+        // SFI 6 records (EXISTING - DO NOT CHANGE)
         '00B2013400': 'READ_RECORD_1_SFI6',
 
-        // SFI 7 records
+        // SFI 7 records (EXISTING - DO NOT CHANGE)
         '00B2013C00': 'READ_RECORD_1_SFI7',
       };
 
       // CRITICAL: Try exact command match first
       if (commandToKeyMap.containsKey(normalizedCommand)) {
         final key = commandToKeyMap[normalizedCommand]!;
-        debugPrint('✅ EXACT READ record match: $normalizedCommand -> $key');
+        debugPrint('✅ EXACT read record match: $normalizedCommand -> $key');
 
-        // Special logging for your critical command
+        // Special logging for critical commands
         if (normalizedCommand == '00B2030C00') {
           debugPrint(
               '🎯 CRITICAL VISA COMMAND MATCHED: 00B2030C00 -> READ_RECORD_3_SFI1');
+        } else if (normalizedCommand == '00B2032400') {
+          debugPrint(
+              '🆕 NEW VISA COMMAND MATCHED: 00B2032400 -> READ_RECORD_3_SFI4');
         }
 
         return key;

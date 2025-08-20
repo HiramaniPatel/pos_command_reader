@@ -120,35 +120,41 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     debugPrint('🔧 Building optimized \$50 response cache...');
 
-    // PPSE (unchanged)
+    // PPSE (EXISTING - DO NOT CHANGE)
     final ppseCommand = '00A404000E325041592E5359532E444446303100';
     if (_storedResponses.containsKey('PPSE')) {
       _responseCache[ppseCommand] = _storedResponses['PPSE']!;
     }
 
-    // VISA AID (unchanged)
+    // VISA AID (EXISTING - DO NOT CHANGE)
     if (_storedResponses.containsKey('AID')) {
       _responseCache['00A4040007A000000003101000'] = _storedResponses['AID']!;
     }
 
-    // GPO with $50 optimization
+    // GPO (EXISTING - DO NOT CHANGE)
     if (_storedResponses.containsKey('GPO')) {
       _responseCache['GPO_PATTERN'] = _storedResponses['GPO']!;
       _responseCache['80A8'] = _storedResponses['GPO']!;
     }
 
-    // OPTIMIZED: Critical READ RECORD commands with extended data support
+    // ENHANCED: Critical READ RECORD commands with NEW VISA command
     final optimizedReadRecords = {
+      // SFI 1 commands (EXISTING - DO NOT CHANGE)
       'READ_RECORD_1_SFI1': '00B2010C00',
       'READ_RECORD_2_SFI1': '00B2020C00',
       'READ_RECORD_3_SFI1': '00B2030C00', // Critical command
       'READ_RECORD_4_SFI1': '00B2040C00',
       'READ_RECORD_5_SFI1': '00B2050C00',
+
+      // SFI 2 commands (EXISTING - DO NOT CHANGE)
       'READ_RECORD_1': '00B2011400',
       'READ_RECORD_2': '00B2021400',
       'READ_RECORD_3': '00B2031400',
       'READ_RECORD_4': '00B2041400',
+
+      // SFI 4 commands (EXISTING + NEW)
       'READ_RECORD_1_SFI4': '00B2012400', // POS request
+      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 NEW VISA COMMAND
     };
 
     optimizedReadRecords.forEach((storageKey, command) {
@@ -156,11 +162,15 @@ class _POSModeScreenState extends State<POSModeScreen> {
         _responseCache[command] = _storedResponses[storageKey]!;
 
         final responseLength = _storedResponses[storageKey]!.length ~/ 2;
-        debugPrint(
-            '✅ \$50 optimized: $command -> $storageKey ($responseLength bytes)');
 
         if (command == '00B2030C00') {
           debugPrint('🎯 CRITICAL VISA COMMAND CACHED: $command');
+        } else if (command == '00B2032400') {
+          debugPrint(
+              '🆕 NEW VISA COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
+        } else {
+          debugPrint(
+              '✅ \$50 optimized: $command -> $storageKey ($responseLength bytes)');
         }
       }
     });
@@ -1094,13 +1104,12 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final startTime = DateTime.now();
     final normalizedCommand = _normalizeHexFixed(commandHex);
 
-    // SPEED ENHANCEMENT: Pre-validate command before processing
     if (normalizedCommand.isEmpty || normalizedCommand.length < 8) {
       _sendResponseUltraFast('6E00');
       return;
     }
 
-    // CRITICAL VISA COMMAND - HIGHEST PRIORITY (your proven logic - unchanged)
+    // CRITICAL VISA COMMANDS - HIGHEST PRIORITY (EXISTING + NEW)
     if (normalizedCommand == '00B2030C00') {
       debugPrint('🎯 CRITICAL VISA COMMAND: 00B2030C00');
       final response = _responseCache['00B2030C00'];
@@ -1109,6 +1118,24 @@ class _POSModeScreenState extends State<POSModeScreen> {
         debugPrint(
             '🎯 \$50 OPTIMIZED RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
         _sendResponseUltraFast(response);
+        return;
+      }
+    }
+
+    if (normalizedCommand == '00B2032400') {
+      debugPrint('🆕 NEW VISA COMMAND: 00B2032400');
+      final response = _responseCache['00B2032400'];
+      if (response != null) {
+        final processingTime = DateTime.now().difference(startTime);
+        debugPrint(
+            '🆕 NEW VISA RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
+        _sendResponseUltraFast(response);
+
+        // Log this as a UI update
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _updateUIAsync(commandHex, response,
+              '🆕 NEW VISA COMMAND (00B2032400)', true, startTime);
+        });
         return;
       }
     }

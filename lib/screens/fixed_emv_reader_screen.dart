@@ -983,9 +983,9 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
   Future<Map<String, String>> _performEnhancedReadRecords(IsoDep isoDep) async {
     final Map<String, String> readRecordResponses = {};
 
-    // FOCUSED: Read records that should give extended responses with $50 GPO
+    // ENHANCED: VISA-specific focused READ commands with new 00B2032400
     final focusedReadCommands = [
-      // Critical VISA commands that need extended data
+      // Critical VISA commands that need extended data (EXISTING - DO NOT CHANGE)
       {
         'name': 'READ_RECORD_1_SFI1',
         'command': '00B2010C00',
@@ -1016,7 +1016,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         'description': 'Read Record 5 from SFI 1',
         'priority': 'HIGH'
       },
-      // Key SFI 2 records
+      // Key SFI 2 records (EXISTING - DO NOT CHANGE)
       {
         'name': 'READ_RECORD_1',
         'command': '00B2011400',
@@ -1041,7 +1041,14 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         'description': 'Read Record 4 from SFI 2',
         'priority': 'NORMAL'
       },
-      // Important SFI 4 record
+      // NEW: VISA-specific SFI 4 Record 3 (ADD THIS)
+      {
+        'name': 'READ_RECORD_3_SFI4',
+        'command': '00B2032400',
+        'description': 'Read Record 3 from SFI 4 (VISA Extended)',
+        'priority': 'HIGH'
+      },
+      // Important SFI 4 record (EXISTING - DO NOT CHANGE)
       {
         'name': 'READ_RECORD_1_SFI4',
         'command': '00B2012400',
@@ -1050,17 +1057,31 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       },
     ];
 
-    debugPrint('=== FOCUSED \$50 READ RECORD OPERATIONS ===');
-    debugPrint('Reading ${focusedReadCommands.length} critical commands...');
+    // Only execute for VISA cards to preserve RuPay/MasterCard functionality
+    if (_detectedCardType != 'VISA') {
+      debugPrint(
+          '⚠️ Enhanced READ RECORD only for VISA cards - skipping for $_detectedCardType');
+      return readRecordResponses;
+    }
+
+    debugPrint('=== ENHANCED VISA READ RECORD OPERATIONS ===');
+    debugPrint(
+        'Reading ${focusedReadCommands.length} VISA-specific commands...');
 
     int successCount = 0;
 
     for (final readCmd in focusedReadCommands) {
       try {
         final isCritical = readCmd['priority'] == 'CRITICAL';
+        final isNewCommand = readCmd['command'] == '00B2032400';
 
-        debugPrint(
-            '📖 ${readCmd['priority']} - ${readCmd['name']}: ${readCmd['command']}');
+        if (isNewCommand) {
+          debugPrint(
+              '🆕 NEW VISA COMMAND - ${readCmd['name']}: ${readCmd['command']}');
+        } else {
+          debugPrint(
+              '📖 ${readCmd['priority']} - ${readCmd['name']}: ${readCmd['command']}');
+        }
 
         final result = await _sendAPDUCommand(
           isoDep: isoDep,
@@ -1072,6 +1093,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
             'record': _extractRecordFromCommand(readCmd['command']!),
             'priority': readCmd['priority'],
             'focusedReading': true,
+            'isNewVISACommand': isNewCommand,
           },
         );
 
@@ -1080,18 +1102,29 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
           successCount++;
 
           final responseLength = result['responseHex']!.length ~/ 2;
-          debugPrint('✅ ${readCmd['name']} success: $responseLength bytes');
+
+          if (isNewCommand) {
+            debugPrint(
+                '✅ NEW VISA COMMAND SUCCESS: ${readCmd['name']} = $responseLength bytes');
+          } else {
+            debugPrint('✅ ${readCmd['name']} success: $responseLength bytes');
+          }
 
           if (responseLength >= 146) {
             debugPrint(
                 '🎯 EXTENDED DATA: ${readCmd['name']} = $responseLength bytes');
           }
         } else {
-          debugPrint('❌ ${readCmd['name']} failed: ${result['status']}');
+          if (isNewCommand) {
+            debugPrint(
+                '⚠️ NEW VISA COMMAND FAILED: ${readCmd['name']} = ${result['status']}');
+          } else {
+            debugPrint('❌ ${readCmd['name']} failed: ${result['status']}');
+          }
         }
 
-        // Adaptive delay
-        final delayMs = isCritical ? 150 : 100;
+        // Adaptive delay - slightly longer for new command
+        final delayMs = isNewCommand ? 200 : (isCritical ? 150 : 100);
         await Future.delayed(Duration(milliseconds: delayMs));
       } catch (e) {
         debugPrint('💥 ${readCmd['name']} exception: $e');
@@ -1099,7 +1132,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
     }
 
     debugPrint(
-        '✅ FOCUSED reading complete: $successCount/${focusedReadCommands.length} successful');
+        '✅ ENHANCED VISA reading complete: $successCount/${focusedReadCommands.length} successful');
     return readRecordResponses;
   }
 

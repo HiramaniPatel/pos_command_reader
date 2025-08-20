@@ -125,7 +125,7 @@ class EMVTransactionService {
       Map<String, String> emvData, String cardType) async {
     final commands = <EMVCommand>[];
 
-    // Standard EMV sequence with realistic timing
+    // Standard EMV sequence with realistic timing (EXISTING - DO NOT CHANGE)
     final sequence = [
       {'name': 'PPSE', 'delay': 50},
       {'name': 'AID', 'delay': 30},
@@ -139,15 +139,22 @@ class EMVTransactionService {
     // Add card-specific commands
     if (cardType == 'VISA') {
       sequence.addAll([
-        {'name': 'READ_RECORD_3_SFI1', 'delay': 30}, // Your critical command
-        {'name': 'READ_RECORD_5_SFI1', 'delay': 30},
+        {
+          'name': 'READ_RECORD_3_SFI1',
+          'delay': 30
+        }, // Your critical command (EXISTING)
+        {'name': 'READ_RECORD_5_SFI1', 'delay': 30}, // (EXISTING)
+        {'name': 'READ_RECORD_3_SFI4', 'delay': 35}, // 🆕 NEW VISA COMMAND
       ]);
+      print('📋 ENHANCED VISA sequence: Added READ_RECORD_3_SFI4 (00B2032400)');
     } else if (cardType == 'MASTERCARD') {
+      // Keep MasterCard logic unchanged
       sequence.addAll([
         {'name': 'GENERATE_AC_ARQC', 'delay': 80},
         {'name': 'GENERATE_AC_TC', 'delay': 70},
       ]);
     }
+    // RuPay cards use standard sequence only (unchanged)
 
     for (final step in sequence) {
       final startTime = DateTime.now();
@@ -169,8 +176,14 @@ class EMVTransactionService {
         successful: hasResponse,
       ));
 
-      print(
-          '✅ ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
+      final isNewCommand = step['name'] == 'READ_RECORD_3_SFI4';
+      if (isNewCommand) {
+        print(
+            '🆕 NEW VISA COMMAND: ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
+      } else {
+        print(
+            '✅ ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
+      }
     }
 
     return commands;
@@ -178,6 +191,7 @@ class EMVTransactionService {
 
   static String _getCommandHex(String commandName, String cardType) {
     final commandMap = {
+      // Standard commands (EXISTING - DO NOT CHANGE)
       'PPSE': '00A404000E325041592E5359532E444446303100',
       'AID': cardType == 'RUPAY'
           ? '00A4040008A000000524101000'
@@ -186,12 +200,20 @@ class EMVTransactionService {
               : '00A4040007A000000003101000',
       'GPO':
           '80A8000023832136000000000000010000000000000000084000000000008402501200112233440',
+
+      // SFI 2 READ RECORD commands (EXISTING - DO NOT CHANGE)
       'READ_RECORD_1': '00B2011400',
       'READ_RECORD_2': '00B2021400',
       'READ_RECORD_3': '00B2031400',
       'READ_RECORD_4': '00B2041400',
-      'READ_RECORD_3_SFI1': '00B2030C00', // Your critical VISA command
-      'READ_RECORD_5_SFI1': '00B2050C00',
+
+      // VISA-specific commands (EXISTING + NEW)
+      'READ_RECORD_3_SFI1':
+          '00B2030C00', // Your critical VISA command (EXISTING)
+      'READ_RECORD_5_SFI1': '00B2050C00', // (EXISTING)
+      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 NEW VISA COMMAND
+
+      // MasterCard-specific commands (EXISTING - DO NOT CHANGE)
       'GENERATE_AC_ARQC':
           '80AE10004200000000001100000000000003560000008001035625072100406EE5E322000000000000000000001F0302154731000000000000000000000000000000000000000000',
       'GENERATE_AC_TC':
@@ -220,9 +242,24 @@ class EMVTransactionService {
     // Card-specific logic
     bool cardSpecificApproval = true;
     if (cardType == 'VISA') {
-      // VISA requires the critical command
-      cardSpecificApproval =
+      // VISA requires the critical command (EXISTING)
+      final hasCriticalCommand =
           commands.any((c) => c.name == 'READ_RECORD_3_SFI1' && c.successful);
+
+      // ENHANCED: Consider new command as additional verification (optional)
+      final hasNewCommand =
+          commands.any((c) => c.name == 'READ_RECORD_3_SFI4' && c.successful);
+
+      // Either critical command OR new command should succeed for approval
+      cardSpecificApproval = hasCriticalCommand || hasNewCommand;
+
+      if (hasCriticalCommand && hasNewCommand) {
+        print('🎯 ENHANCED VISA APPROVAL: Both critical commands successful');
+      } else if (hasCriticalCommand) {
+        print('🎯 STANDARD VISA APPROVAL: Critical command successful');
+      } else if (hasNewCommand) {
+        print('🆕 NEW VISA APPROVAL: New command successful');
+      }
     }
 
     final approved = hasRequiredCommands &&
