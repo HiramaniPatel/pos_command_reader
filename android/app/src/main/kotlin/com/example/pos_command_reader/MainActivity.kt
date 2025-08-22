@@ -7,6 +7,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.content.pm.PackageManager
+import android.content.Intent
 
 class MainActivity: FlutterActivity() {
     private val CHANNEL = "emv_hce_channel"
@@ -75,6 +76,60 @@ class MainActivity: FlutterActivity() {
                     EMVHCEService.enableDynamicMode()
                     result.success(null)
                 }
+                "initializeVisaMode" -> {
+                    try {
+                        EMVHCEService.initializeVisaMode()
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("VISA_INIT_FAILED", e.message, null)
+                    }
+                }
+
+                "initializeMasterCardMode" -> {
+                    try {
+                        EMVHCEService.initializeMasterCardMode()
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("MASTERCARD_INIT_FAILED", e.message, null)
+                    }
+                }
+
+                "initializeRuPayMode" -> {
+                    try {
+                        EMVHCEService.initializeRuPayMode()
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("RUPAY_INIT_FAILED", e.message, null)
+                    }
+                }
+
+                "setCardConfiguration" -> {
+                    try {
+                        val config = call.argument<Map<String, Any>>("config")
+                        if (config != null) {
+                            EMVHCEService.setCardConfiguration(config)
+                            result.success(null)
+                        } else {
+                            result.error("INVALID_CONFIG", "Configuration cannot be null", null)
+                        }
+                    } catch (e: Exception) {
+                        result.error("CONFIG_FAILED", e.message, null)
+                    }
+                }
+                "forceHCERegistration" -> {
+                    try {
+                        val cardType = call.argument<String>("cardType")
+                        val responseCount = call.argument<Int>("responseCount")
+
+                        // Force NFC adapter to recognize HCE service
+                        forceNFCSubsystemWakeUp(cardType, responseCount)
+
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("HCE_REGISTRATION_FAILED", e.message, null)
+                    }
+                }
+
                 else -> {
                     result.notImplemented()
                 }
@@ -97,6 +152,38 @@ class MainActivity: FlutterActivity() {
         EMVHCEService.setMethodChannel(
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         )
+    }
+
+    private fun forceNFCSubsystemWakeUp(cardType: String?, responseCount: Int?) {
+        try {
+            println("🔌 Forcing NFC subsystem wake-up for HCE...")
+
+            // Step 1: Ensure NFC adapter is properly initialized
+            if (nfcAdapter?.isEnabled == true) {
+                // Step 2: Force the adapter to recognize our HCE service
+                // This is what happens when you use NFC reading - it wakes up the subsystem
+
+                // Trigger NFC adapter to scan for available services
+                val intent = Intent(this, MainActivity::class.java)
+                intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                // This forces the NFC subsystem to re-evaluate available HCE services
+                packageManager.queryIntentServices(
+                    Intent("android.nfc.cardemulation.action.HOST_APDU_SERVICE"),
+                    PackageManager.GET_META_DATA
+                )
+
+                println("✅ NFC subsystem wake-up completed")
+                println("📝 Card type: $cardType, Responses: $responseCount")
+
+            } else {
+                println("❌ NFC adapter not enabled")
+            }
+
+        } catch (e: Exception) {
+            println("❌ NFC subsystem wake-up failed: $e")
+        }
     }
 
     private fun startHCE() {

@@ -121,6 +121,85 @@ class EMVHCEService : HostApduService() {
             responseLatch.get()?.countDown()
         }
 
+        fun initializeVisaMode() {
+            Log.d(TAG, "🔧 Initializing VISA mode...")
+
+            // Set VISA-specific configurations
+            detectedCardType = "VISA"
+            preventDeactivation = false
+            forceStayActive = false
+
+            // Enable VISA-specific features
+            enableUniversalConnectionStability()
+
+            Log.d(TAG, "✅ VISA mode initialized")
+        }
+
+        fun initializeMasterCardMode() {
+            Log.d(TAG, "🔧 Initializing MasterCard mode...")
+
+            // Set MasterCard-specific configurations
+            detectedCardType = "MASTERCARD"
+            preventDeactivation = false
+            forceStayActive = false
+
+            // Enable MasterCard-specific features
+            enableUniversalConnectionStability()
+
+            Log.d(TAG, "✅ MasterCard mode initialized")
+        }
+
+        fun initializeRuPayMode() {
+            Log.d(TAG, "🔧 Initializing RuPay mode...")
+
+            // Set RuPay-specific configurations (your existing working logic)
+            detectedCardType = "RUPAY"
+            preventDeactivation = true
+            forceStayActive = true
+
+            // Enable RuPay-specific protection
+            startAntiDeactivationHeartbeat()
+            enableUniversalConnectionStability()
+
+            Log.d(TAG, "✅ RuPay mode initialized with deactivation protection")
+        }
+
+        fun setCardConfiguration(config: Map<String, Any>) {
+            try {
+                val cardType = config["cardType"] as? String
+                val responseCount = config["responseCount"] as? Int
+                val hasRequiredCommands = config["hasRequiredCommands"] as? Boolean
+                val initSource = config["initializationSource"] as? String
+
+                Log.d(TAG, "🔧 Setting card configuration:")
+                Log.d(TAG, "  Card Type: $cardType")
+                Log.d(TAG, "  Response Count: $responseCount")
+                Log.d(TAG, "  Has Required Commands: $hasRequiredCommands")
+                Log.d(TAG, "  Initialization Source: $initSource")
+
+                // Apply configuration
+                if (cardType != null) {
+                    detectedCardType = cardType
+                }
+
+                // Configure based on initialization source
+                if (initSource == "POS_MODE_STARTUP") {
+                    // This mimics what EMV reader does
+                    when (cardType) {
+                        "VISA" -> initializeVisaMode()
+                        "MASTERCARD" -> initializeMasterCardMode()
+                        "RUPAY" -> initializeRuPayMode()
+                    }
+                }
+
+                Log.d(TAG, "✅ Card configuration applied successfully")
+
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ Failed to set card configuration: $e")
+                throw e
+            }
+        }
+
         fun updateResponseCache(responses: Map<String, Any>) {
             responseCache.clear()
 

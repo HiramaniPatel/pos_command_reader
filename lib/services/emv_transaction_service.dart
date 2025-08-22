@@ -144,9 +144,14 @@ class EMVTransactionService {
           'delay': 30
         }, // Your critical command (EXISTING)
         {'name': 'READ_RECORD_5_SFI1', 'delay': 30}, // (EXISTING)
-        {'name': 'READ_RECORD_3_SFI4', 'delay': 35}, // 🆕 NEW VISA COMMAND
+        {'name': 'READ_RECORD_4_SFI3', 'delay': 35}, // 🆕 NEW VISA SFI3 COMMAND
+        {
+          'name': 'READ_RECORD_3_SFI4',
+          'delay': 35
+        }, // 🆕 PREVIOUS VISA SFI4 COMMAND
       ]);
-      print('📋 ENHANCED VISA sequence: Added READ_RECORD_3_SFI4 (00B2032400)');
+      print(
+          '📋 ENHANCED VISA sequence: Added READ_RECORD_4_SFI3 (00B2041C00) and READ_RECORD_3_SFI4 (00B2032400)');
     } else if (cardType == 'MASTERCARD') {
       // Keep MasterCard logic unchanged
       sequence.addAll([
@@ -176,10 +181,15 @@ class EMVTransactionService {
         successful: hasResponse,
       ));
 
-      final isNewCommand = step['name'] == 'READ_RECORD_3_SFI4';
-      if (isNewCommand) {
+      final isNewSFI3Command = step['name'] == 'READ_RECORD_4_SFI3';
+      final isNewSFI4Command = step['name'] == 'READ_RECORD_3_SFI4';
+
+      if (isNewSFI3Command) {
         print(
-            '🆕 NEW VISA COMMAND: ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
+            '🆕 NEW VISA SFI3 COMMAND: ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
+      } else if (isNewSFI4Command) {
+        print(
+            '🆕 NEW VISA SFI4 COMMAND: ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
       } else {
         print(
             '✅ ${step['name']}: ${hasResponse ? 'SUCCESS' : 'FAILED'} (${processingTime}ms)');
@@ -211,7 +221,8 @@ class EMVTransactionService {
       'READ_RECORD_3_SFI1':
           '00B2030C00', // Your critical VISA command (EXISTING)
       'READ_RECORD_5_SFI1': '00B2050C00', // (EXISTING)
-      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 NEW VISA COMMAND
+      'READ_RECORD_4_SFI3': '00B2041C00', // 🆕 NEW VISA SFI3 COMMAND
+      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 PREVIOUS VISA SFI4 COMMAND
 
       // MasterCard-specific commands (EXISTING - DO NOT CHANGE)
       'GENERATE_AC_ARQC':
@@ -225,42 +236,51 @@ class EMVTransactionService {
 
   static bool _determineTransactionOutcome(
       List<EMVCommand> commands, String amount, String cardType) {
-    // Realistic approval logic
+    // Realistic approval logic (EXISTING BASE LOGIC - DO NOT CHANGE)
     final successfulCommands = commands.where((c) => c.successful).length;
     final totalCommands = commands.length;
     final successRate = successfulCommands / totalCommands;
 
-    // Basic approval criteria
+    // Basic approval criteria (EXISTING - DO NOT CHANGE)
     bool hasRequiredCommands =
         commands.any((c) => c.name == 'PPSE' && c.successful) &&
             commands.any((c) => c.name == 'AID' && c.successful);
 
-    // Amount-based logic (simulate daily limits)
+    // Amount-based logic (EXISTING - DO NOT CHANGE)
     final amountValue = double.tryParse(amount) ?? 0;
     bool amountAllowed = amountValue <= 1000; // $1000 daily limit simulation
 
-    // Card-specific logic
+    // Enhanced card-specific logic for VISA
     bool cardSpecificApproval = true;
     if (cardType == 'VISA') {
       // VISA requires the critical command (EXISTING)
       final hasCriticalCommand =
           commands.any((c) => c.name == 'READ_RECORD_3_SFI1' && c.successful);
 
-      // ENHANCED: Consider new command as additional verification (optional)
-      final hasNewCommand =
+      // ENHANCED: Consider new commands as additional verification (optional)
+      final hasSFI3Command =
+          commands.any((c) => c.name == 'READ_RECORD_4_SFI3' && c.successful);
+      final hasSFI4Command =
           commands.any((c) => c.name == 'READ_RECORD_3_SFI4' && c.successful);
 
-      // Either critical command OR new command should succeed for approval
-      cardSpecificApproval = hasCriticalCommand || hasNewCommand;
+      // Any of the critical commands should succeed for approval
+      cardSpecificApproval =
+          hasCriticalCommand || hasSFI3Command || hasSFI4Command;
 
-      if (hasCriticalCommand && hasNewCommand) {
-        print('🎯 ENHANCED VISA APPROVAL: Both critical commands successful');
+      if (hasCriticalCommand && hasSFI3Command && hasSFI4Command) {
+        print('🎯 ULTIMATE VISA APPROVAL: All critical commands successful');
+      } else if (hasCriticalCommand && (hasSFI3Command || hasSFI4Command)) {
+        print(
+            '🎯 ENHANCED VISA APPROVAL: Critical + additional commands successful');
       } else if (hasCriticalCommand) {
         print('🎯 STANDARD VISA APPROVAL: Critical command successful');
-      } else if (hasNewCommand) {
-        print('🆕 NEW VISA APPROVAL: New command successful');
+      } else if (hasSFI3Command) {
+        print('🆕 NEW VISA SFI3 APPROVAL: SFI3 command successful');
+      } else if (hasSFI4Command) {
+        print('🆕 NEW VISA SFI4 APPROVAL: SFI4 command successful');
       }
     }
+    // Keep MasterCard and RuPay logic unchanged
 
     final approved = hasRequiredCommands &&
         amountAllowed &&

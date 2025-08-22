@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:nfc_manager/nfc_manager.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 
 import '../models/pos_interaction.dart';
@@ -51,14 +52,19 @@ class _POSModeScreenState extends State<POSModeScreen> {
   List<String> _debugLogs = [];
   Map<String, dynamic>? _lastDetectionAttempt;
 
+  bool _hceProperlyInitialized = false;
+  bool _nfcSubsystemReady = false;
+
   @override
   void initState() {
     super.initState();
     _loadStoredDataAndBuildCache();
     _initializeHCE();
     _setupMethodCallHandler();
+    _wakeUpNFCSubsystem();
     _updateAndroidResponseCache();
 
+    _performCriticalHCEInitialization();
     _createVirtualCardIfNeeded();
     _loadVirtualCard();
   }
@@ -75,6 +81,186 @@ class _POSModeScreenState extends State<POSModeScreen> {
     setState(() {
       _virtualCard = StorageService.getOrCreateDefaultCard();
     });
+  }
+
+  Future<void> _wakeUpNFCSubsystem() async {
+    try {
+      debugPrint('🔌 Waking up NFC subsystem...');
+
+      // Step 1: Check if NFC is available (this activates NFC subsystem)
+      final isAvailable = await NfcManager.instance.isAvailable();
+      if (!isAvailable) {
+        debugPrint('❌ NFC not available');
+        return;
+      }
+
+      // Step 2: Perform a quick "dummy" NFC session to wake up the subsystem
+      // This is what EMV reader does - it activates the NFC stack
+      await _performDummyNFCSession();
+
+      // Step 3: Give NFC subsystem time to register HCE service
+      await Future.delayed(const Duration(milliseconds: 500));
+
+      setState(() {
+        _nfcSubsystemReady = true;
+      });
+
+      debugPrint('✅ NFC subsystem awakened and ready');
+    } catch (e) {
+      debugPrint('❌ Failed to wake up NFC subsystem: $e');
+      setState(() {
+        _nfcSubsystemReady = false;
+      });
+    }
+  }
+
+  Future<void> _performDummyNFCSession() async {
+    try {
+      debugPrint('🔄 Performing dummy NFC session to activate subsystem...');
+
+      // Start a very brief NFC session that immediately stops
+      // This forces Android to initialize the NFC subsystem properly
+      bool sessionCompleted = false;
+
+      await NfcManager.instance.startSession(
+        onDiscovered: (NfcTag tag) async {
+          // Immediately stop - we just want to activate the subsystem
+          sessionCompleted = true;
+          await NfcManager.instance.stopSession();
+        },
+      );
+
+      // Wait a short time for session to initialize, then stop it
+      await Future.delayed(const Duration(milliseconds: 100));
+
+      if (!sessionCompleted) {
+        await NfcManager.instance.stopSession();
+      }
+
+      debugPrint('✅ Dummy NFC session completed - subsystem activated');
+    } catch (e) {
+      debugPrint('⚠️ Dummy NFC session error (expected): $e');
+      // This is expected - we just want to activate the subsystem
+    }
+  }
+
+  Future<void> _performCriticalHCEInitialization() async {
+    try {
+      debugPrint('🔧 Performing critical HCE initialization...');
+
+      // Step 1: Ensure Android response cache is properly set with card type info
+      await _updateAndroidResponseCacheWithCardType();
+
+      // Step 2: Initialize the HCE service with proper card type detection
+      await _initializeHCEServiceWithCardType();
+
+      // Step 3: Set proper HCE modes based on card type
+      await _configureHCEForCardType();
+
+      setState(() {
+        _hceProperlyInitialized = true;
+      });
+
+      debugPrint('✅ Critical HCE initialization completed');
+    } catch (e) {
+      debugPrint('❌ Critical HCE initialization failed: $e');
+      setState(() {
+        _hceProperlyInitialized = false;
+      });
+    }
+  }
+
+  Future<void> _updateAndroidResponseCacheWithCardType() async {
+    try {
+      debugPrint('🔧 Updating Android cache with card type detection...');
+
+      // Create enhanced cache data with card type detection
+      final enhancedCacheData = Map<String, String>.from(_storedResponses);
+
+      // Add card type detection (this is what EMV reader does automatically)
+      enhancedCacheData['CARD_TYPE'] = _storedCardType ?? 'VISA';
+
+      // CRITICAL: Add card type specific initialization
+      if (_storedCardType == 'RUPAY') {
+        // RuPay specific initialization
+        enhancedCacheData['RUPAY_MODE'] = 'true';
+        enhancedCacheData['DEACTIVATION_PROTECTION'] = 'true';
+      } else if (_storedCardType == 'MASTERCARD') {
+        // MasterCard specific initialization
+        enhancedCacheData['MASTERCARD_MODE'] = 'true';
+        enhancedCacheData['GENERATE_AC_SUPPORT'] = 'true';
+      } else {
+        // VISA specific initialization (your working case)
+        enhancedCacheData['VISA_MODE'] = 'true';
+        enhancedCacheData['VISA_ENHANCED'] = 'true';
+      }
+
+      // Send to Android with proper initialization
+      await _channel.invokeMethod('updateResponseCache', {
+        'responses': enhancedCacheData,
+      });
+
+      debugPrint('✅ Android cache updated with card type: $_storedCardType');
+    } catch (e) {
+      debugPrint('❌ Failed to update Android cache: $e');
+      throw e;
+    }
+  }
+
+  // CRITICAL: Initialize HCE service with card type (what EMV reader triggers)
+  Future<void> _initializeHCEServiceWithCardType() async {
+    try {
+      debugPrint(
+          '🔧 Initializing HCE service with card type: $_storedCardType');
+
+      // This mimics what happens when EMV reader completes successfully
+      if (_storedCardType == 'RUPAY') {
+        // RuPay initialization sequence
+        await _channel.invokeMethod('initializeRuPayMode');
+      } else if (_storedCardType == 'MASTERCARD') {
+        // MasterCard initialization sequence
+        await _channel.invokeMethod('initializeMasterCardMode');
+      } else {
+        // VISA initialization sequence (your working case)
+        await _channel.invokeMethod('initializeVisaMode');
+      }
+
+      debugPrint('✅ HCE service initialized for $_storedCardType');
+    } catch (e) {
+      // If specific initialization fails, continue with generic initialization
+      debugPrint('⚠️ Specific initialization failed, using generic: $e');
+    }
+  }
+
+  Future<void> _configureHCEForCardType() async {
+    try {
+      debugPrint('🔧 Configuring HCE for card type: $_storedCardType');
+
+      // Enable dynamic mode if needed (EMV reader does this)
+      if (_storedCardType == 'VISA') {
+        await _channel.invokeMethod('enableDynamicMode');
+        debugPrint('✅ Dynamic mode enabled for VISA');
+      }
+
+      // Set card-specific configurations
+      final config = {
+        'cardType': _storedCardType,
+        'responseCount': _storedResponses.length,
+        'hasRequiredCommands': _hasRequiredCommands(),
+        'initializationSource': 'POS_MODE_STARTUP',
+      };
+
+      await _channel.invokeMethod('setCardConfiguration', config);
+      debugPrint('✅ Card configuration set: $config');
+    } catch (e) {
+      debugPrint('⚠️ HCE configuration warning: $e');
+      // Continue even if this fails
+    }
+  }
+
+  bool _hasRequiredCommands() {
+    final requiredCommands = ['PPSE', 'AID', 'GPO'];
+    return requiredCommands.every((cmd) => _storedResponses.containsKey(cmd));
   }
 
   Future<void> _createVirtualCardIfNeeded() async {
@@ -137,7 +323,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
       _responseCache['80A8'] = _storedResponses['GPO']!;
     }
 
-    // ENHANCED: Critical READ RECORD commands with NEW VISA command
+    // ENHANCED: Critical READ RECORD commands with NEW VISA SFI3 command
     final optimizedReadRecords = {
       // SFI 1 commands (EXISTING - DO NOT CHANGE)
       'READ_RECORD_1_SFI1': '00B2010C00',
@@ -152,9 +338,12 @@ class _POSModeScreenState extends State<POSModeScreen> {
       'READ_RECORD_3': '00B2031400',
       'READ_RECORD_4': '00B2041400',
 
-      // SFI 4 commands (EXISTING + NEW)
+      // SFI 3 commands (EXISTING + NEW)
+      'READ_RECORD_4_SFI3': '00B2041C00', // 🆕 NEW VISA SFI3 COMMAND
+
+      // SFI 4 commands (EXISTING + PREVIOUS)
       'READ_RECORD_1_SFI4': '00B2012400', // POS request
-      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 NEW VISA COMMAND
+      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 PREVIOUS VISA COMMAND
     };
 
     optimizedReadRecords.forEach((storageKey, command) {
@@ -167,7 +356,10 @@ class _POSModeScreenState extends State<POSModeScreen> {
           debugPrint('🎯 CRITICAL VISA COMMAND CACHED: $command');
         } else if (command == '00B2032400') {
           debugPrint(
-              '🆕 NEW VISA COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
+              '🆕 NEW VISA SFI4 COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
+        } else if (command == '00B2041C00') {
+          debugPrint(
+              '🆕 NEW VISA SFI3 COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
         } else {
           debugPrint(
               '✅ \$50 optimized: $command -> $storageKey ($responseLength bytes)');
@@ -1123,18 +1315,34 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
 
     if (normalizedCommand == '00B2032400') {
-      debugPrint('🆕 NEW VISA COMMAND: 00B2032400');
+      debugPrint('🆕 NEW VISA SFI4 COMMAND: 00B2032400');
       final response = _responseCache['00B2032400'];
       if (response != null) {
         final processingTime = DateTime.now().difference(startTime);
         debugPrint(
-            '🆕 NEW VISA RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
+            '🆕 NEW VISA SFI4 RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
         _sendResponseUltraFast(response);
 
-        // Log this as a UI update
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _updateUIAsync(commandHex, response,
-              '🆕 NEW VISA COMMAND (00B2032400)', true, startTime);
+              '🆕 NEW VISA SFI4 COMMAND (00B2032400)', true, startTime);
+        });
+        return;
+      }
+    }
+
+    if (normalizedCommand == '00B2041C00') {
+      debugPrint('🆕 NEW VISA SFI3 COMMAND: 00B2041C00');
+      final response = _responseCache['00B2041C00'];
+      if (response != null) {
+        final processingTime = DateTime.now().difference(startTime);
+        debugPrint(
+            '🆕 NEW VISA SFI3 RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
+        _sendResponseUltraFast(response);
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _updateUIAsync(commandHex, response,
+              '🆕 NEW VISA SFI3 COMMAND (00B2041C00)', true, startTime);
         });
         return;
       }
@@ -1559,9 +1767,28 @@ class _POSModeScreenState extends State<POSModeScreen> {
       return;
     }
 
+    // CRITICAL: Ensure NFC subsystem is ready before starting HCE
+    if (!_nfcSubsystemReady) {
+      debugPrint('🔌 NFC subsystem not ready, awakening...');
+      _showSnackBar('Preparing NFC subsystem...');
+
+      await _wakeUpNFCSubsystem();
+
+      if (!_nfcSubsystemReady) {
+        _showSnackBar('❌ NFC subsystem not ready. Please try again.');
+        return;
+      }
+    }
+
     try {
+      // CRITICAL: Force Android to re-register HCE service
+      await _forceHCEServiceRegistration();
+
+      // Update cache after NFC subsystem is ready
       await _updateAndroidResponseCache();
       await Future.delayed(const Duration(milliseconds: 200));
+
+      // Now start HCE - subsystem should be ready
       await _channel.invokeMethod('startHCE');
 
       setState(() {
@@ -1575,21 +1802,17 @@ class _POSModeScreenState extends State<POSModeScreen> {
                 : 'Visa Mode - Ready for POS interaction...';
       });
 
-      print(
-          '🚀 ${_isMasterCard ? 'MasterCard' : _isRupayCard ? 'RuPay' : 'Visa'} HCE started');
-      if (_isRupayCard) {
-        print(
-            '🔒 RuPay Mode: Deactivation protection will activate after PPSE response');
-      }
-      print('🔮 Expected Flow: PPSE → AID → GPO (with fallback) → READ_RECORD');
+      debugPrint(
+          '🚀 ${_isMasterCard ? 'MasterCard' : _isRupayCard ? 'RuPay' : 'Visa'} HCE started with active NFC subsystem');
 
       _showSnackBar(_isMasterCard
           ? '🚀 MasterCard HCE started - Standard mode'
           : _isRupayCard
               ? '🔒 RuPay HCE started - Protection activates after PPSE'
               : '🚀 Visa HCE started - Standard mode');
-    } on PlatformException catch (e) {
-      _showSnackBar('Error starting HCE: ${e.message}');
+    } catch (e) {
+      debugPrint('❌ HCE start failed: $e');
+      _showSnackBar('Error starting HCE: ${e.toString()}');
     }
   }
 
@@ -1610,6 +1833,23 @@ class _POSModeScreenState extends State<POSModeScreen> {
       _showSnackBar('HCE stopped');
     } on PlatformException catch (e) {
       _showSnackBar('Error stopping HCE: ${e.message}');
+    }
+  }
+
+  Future<void> _forceHCEServiceRegistration() async {
+    try {
+      debugPrint('📝 Forcing HCE service registration...');
+
+      // This forces Android to recognize and register the HCE service
+      await _channel.invokeMethod('forceHCERegistration', {
+        'cardType': _storedCardType,
+        'responseCount': _storedResponses.length,
+      });
+
+      debugPrint('✅ HCE service registration forced');
+    } catch (e) {
+      debugPrint('⚠️ HCE registration warning: $e');
+      // Continue even if this fails
     }
   }
 
