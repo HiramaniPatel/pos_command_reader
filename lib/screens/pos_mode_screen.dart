@@ -304,75 +304,190 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     if (_storedResponses.isEmpty) return;
 
-    debugPrint('🔧 Building optimized \$50 response cache...');
+    debugPrint('Building comprehensive VISA response cache...');
 
-    // PPSE (EXISTING - DO NOT CHANGE)
+    // Standard commands (unchanged)
     final ppseCommand = '00A404000E325041592E5359532E444446303100';
     if (_storedResponses.containsKey('PPSE')) {
       _responseCache[ppseCommand] = _storedResponses['PPSE']!;
     }
 
-    // VISA AID (EXISTING - DO NOT CHANGE)
     if (_storedResponses.containsKey('AID')) {
       _responseCache['00A4040007A000000003101000'] = _storedResponses['AID']!;
     }
 
-    // GPO (EXISTING - DO NOT CHANGE)
     if (_storedResponses.containsKey('GPO')) {
       _responseCache['GPO_PATTERN'] = _storedResponses['GPO']!;
       _responseCache['80A8'] = _storedResponses['GPO']!;
     }
 
-    // ENHANCED: Critical READ RECORD commands with NEW VISA SFI3 command
-    final optimizedReadRecords = {
-      // SFI 1 commands (EXISTING - DO NOT CHANGE)
+    // COMPREHENSIVE: All possible VISA READ RECORD commands
+    final comprehensiveReadRecords = {
+      // SFI 1 commands
       'READ_RECORD_1_SFI1': '00B2010C00',
       'READ_RECORD_2_SFI1': '00B2020C00',
       'READ_RECORD_3_SFI1': '00B2030C00', // Critical command
       'READ_RECORD_4_SFI1': '00B2040C00',
       'READ_RECORD_5_SFI1': '00B2050C00',
+      'READ_RECORD_6_SFI1': '00B2060C00',
+      'READ_RECORD_7_SFI1': '00B2070C00',
+      'READ_RECORD_8_SFI1': '00B2080C00',
 
-      // SFI 2 commands (EXISTING - DO NOT CHANGE)
+      // SFI 2 commands
       'READ_RECORD_1': '00B2011400',
       'READ_RECORD_2': '00B2021400',
       'READ_RECORD_3': '00B2031400',
       'READ_RECORD_4': '00B2041400',
+      'READ_RECORD_5_SFI2': '00B2051400',
+      'READ_RECORD_6_SFI2': '00B2061400',
+      'READ_RECORD_7_SFI2': '00B2071400',
+      'READ_RECORD_8_SFI2': '00B2081400',
 
-      // SFI 3 commands (EXISTING + NEW)
-      'READ_RECORD_4_SFI3': '00B2041C00', // 🆕 NEW VISA SFI3 COMMAND
+      // SFI 3 commands
+      'READ_RECORD_1_SFI3': '00B2011C00',
+      'READ_RECORD_2_SFI3': '00B2021C00',
+      'READ_RECORD_3_SFI3': '00B2031C00',
+      'READ_RECORD_4_SFI3': '00B2041C00',
+      'READ_RECORD_5_SFI3': '00B2051C00',
+      'READ_RECORD_6_SFI3': '00B2061C00',
+      'READ_RECORD_7_SFI3': '00B2071C00',
+      'READ_RECORD_8_SFI3': '00B2081C00',
 
-      // SFI 4 commands (EXISTING + PREVIOUS)
+      // SFI 4 commands
       'READ_RECORD_1_SFI4': '00B2012400', // POS request
-      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 PREVIOUS VISA COMMAND
+      'READ_RECORD_2_SFI4': '00B2022400',
+      'READ_RECORD_3_SFI4': '00B2032400',
+      'READ_RECORD_4_SFI4': '00B2042400',
+      'READ_RECORD_5_SFI4': '00B2052400',
+      'READ_RECORD_6_SFI4': '00B2062400',
+      'READ_RECORD_7_SFI4': '00B2072400',
+      'READ_RECORD_8_SFI4': '00B2082400',
+
+      // SFI 5 commands
+      'READ_RECORD_1_SFI5': '00B2012C00',
+      'READ_RECORD_2_SFI5': '00B2022C00',
+      'READ_RECORD_3_SFI5': '00B2032C00',
+      'READ_RECORD_4_SFI5': '00B2042C00',
+      'READ_RECORD_5_SFI5': '00B2052C00',
+      'READ_RECORD_6_SFI5': '00B2062C00',
+
+      // SFI 6 commands
+      'READ_RECORD_1_SFI6': '00B2013400',
+      'READ_RECORD_2_SFI6': '00B2023400',
+      'READ_RECORD_3_SFI6': '00B2033400',
+      'READ_RECORD_4_SFI6': '00B2043400',
+      'READ_RECORD_5_SFI6': '00B2053400',
+
+      // SFI 7 commands
+      'READ_RECORD_1_SFI7': '00B2013C00',
+      'READ_RECORD_2_SFI7': '00B2023C00',
+      'READ_RECORD_3_SFI7': '00B2033C00',
+      'READ_RECORD_4_SFI7': '00B2043C00',
     };
 
-    optimizedReadRecords.forEach((storageKey, command) {
+    int cachedCount = 0;
+    int criticalCount = 0;
+    Map<int, int> sfiCounts = {};
+
+    comprehensiveReadRecords.forEach((storageKey, command) {
       if (_storedResponses.containsKey(storageKey)) {
         _responseCache[command] = _storedResponses[storageKey]!;
+        cachedCount++;
 
         final responseLength = _storedResponses[storageKey]!.length ~/ 2;
+        final sfi = _extractSFIFromCommand(command);
+        sfiCounts[sfi] = (sfiCounts[sfi] ?? 0) + 1;
 
         if (command == '00B2030C00') {
-          debugPrint('🎯 CRITICAL VISA COMMAND CACHED: $command');
-        } else if (command == '00B2032400') {
+          criticalCount++;
+          debugPrint('CRITICAL VISA COMMAND CACHED: $command');
+        } else if (responseLength >= 146) {
           debugPrint(
-              '🆕 NEW VISA SFI4 COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
-        } else if (command == '00B2041C00') {
-          debugPrint(
-              '🆕 NEW VISA SFI3 COMMAND CACHED: $command -> $storageKey ($responseLength bytes)');
+              'EXTENDED DATA CACHED: $command -> $storageKey ($responseLength bytes)');
         } else {
-          debugPrint(
-              '✅ \$50 optimized: $command -> $storageKey ($responseLength bytes)');
+          debugPrint('CACHED: $command -> $storageKey ($responseLength bytes)');
         }
       }
     });
 
     debugPrint(
-        '✅ \$50 optimized cache ready: ${_responseCache.length} commands');
+        'COMPREHENSIVE VISA cache ready: $cachedCount commands across ${sfiCounts.length} SFIs');
+    sfiCounts.forEach((sfi, count) {
+      debugPrint('  SFI $sfi: $count records cached');
+    });
+    debugPrint('Critical commands: $criticalCount');
   }
 
   void _logDebug(String message) {
     debugPrint(message);
+  }
+
+  int _extractSFIFromCommand(String commandHex) {
+    if (commandHex.length >= 8) {
+      try {
+        final p2 = int.parse(commandHex.substring(6, 8), radix: 16);
+        return (p2 >> 3) & 0x1F;
+      } catch (e) {
+        debugPrint('Error extracting SFI: $e');
+        return 0;
+      }
+    }
+    return 0;
+  }
+
+  // Helper method to extract record number from READ RECORD command
+  int _extractRecordFromCommand(String commandHex) {
+    if (commandHex.length >= 6) {
+      try {
+        return int.parse(commandHex.substring(4, 6), radix: 16);
+      } catch (e) {
+        debugPrint('Error extracting record: $e');
+        return 0;
+      }
+    }
+    return 0;
+  }
+
+  // Helper method to get SFI description for logging
+  String _getSFIDescription(int sfi) {
+    switch (sfi) {
+      case 1:
+        return 'Application Elementary Files';
+      case 2:
+        return 'Track Equivalent Data';
+      case 3:
+        return 'Application Data';
+      case 4:
+        return 'POS Requested Data';
+      case 5:
+        return 'Additional Application Data';
+      case 6:
+        return 'Extended Application Data';
+      case 7:
+        return 'Proprietary Application Data';
+      default:
+        return 'Unknown SFI';
+    }
+  }
+
+  // Enhanced method to determine command priority for logging
+  String _getCommandPriority(String commandHex) {
+    // Critical commands
+    if (commandHex == '00B2030C00') return 'CRITICAL'; // Original critical
+    if (commandHex == '00B2012400') return 'CRITICAL'; // POS critical
+
+    // High priority commands (SFI 1, 3, 4 records 1-4, SFI 5-6 record 1)
+    final highPriorityPatterns = [
+      '00B2010C00', '00B2020C00', '00B2040C00', '00B2050C00', // SFI 1
+      '00B2011C00', '00B2021C00', '00B2031C00', '00B2041C00', // SFI 3
+      '00B2022400', '00B2032400', '00B2042400', // SFI 4
+      '00B2012C00', '00B2022C00', // SFI 5
+      '00B2013400', // SFI 6
+    ];
+
+    if (highPriorityPatterns.contains(commandHex)) return 'HIGH';
+
+    return 'NORMAL';
   }
 
   Future<void> _updateAndroidResponseCache() async {
@@ -1303,12 +1418,12 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     // CRITICAL VISA COMMANDS - HIGHEST PRIORITY (EXISTING + NEW)
     if (normalizedCommand == '00B2030C00') {
-      debugPrint('🎯 CRITICAL VISA COMMAND: 00B2030C00');
+      debugPrint('CRITICAL VISA COMMAND: 00B2030C00');
       final response = _responseCache['00B2030C00'];
       if (response != null) {
         final processingTime = DateTime.now().difference(startTime);
         debugPrint(
-            '🎯 \$50 OPTIMIZED RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
+            'CRITICAL RESPONSE: ${response.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
         _sendResponseUltraFast(response);
         return;
       }
@@ -1375,13 +1490,19 @@ class _POSModeScreenState extends State<POSModeScreen> {
     final cachedResponse = _responseCache[normalizedCommand];
     if (cachedResponse != null) {
       final processingTime = DateTime.now().difference(startTime);
+      final responseLength = cachedResponse.length ~/ 2;
 
-      if (normalizedCommand.startsWith('80A8')) {
-        debugPrint(
-            '📤 \$50 GPO Response: ${cachedResponse.length ~/ 2} bytes (${processingTime.inMilliseconds}ms)');
-      }
+      // Determine SFI for logging
+      final sfi = _extractSFIFromCommand(normalizedCommand);
+      debugPrint(
+          'COMPREHENSIVE RESPONSE: SFI $sfi command -> $responseLength bytes (${processingTime.inMilliseconds}ms)');
 
       _sendResponseUltraFast(cachedResponse);
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _updateUIAsync(commandHex, cachedResponse,
+            'COMPREHENSIVE VISA (SFI $sfi)', true, startTime);
+      });
       return;
     }
 

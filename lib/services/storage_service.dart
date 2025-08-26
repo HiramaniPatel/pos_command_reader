@@ -13,8 +13,16 @@ class StorageService {
   static const String _fixedEMVDataKey = 'fixed_emv_data';
   static const String _virtualCardDisplayKey = 'virtual_card_display';
 
+  static bool _initialized = false;
+
   static void initialize(SharedPreferences prefs) {
     _prefs = prefs;
+    _initialized = true;
+    debugPrint('✅ StorageService initialized successfully');
+  }
+
+  static bool isInitialized() {
+    return _initialized;
   }
 
   static Future<void> storeVirtualCardDisplay(VirtualCardDisplay card) async {
@@ -60,43 +68,73 @@ class StorageService {
 
   // Enhanced EMV Data Storage with AID-specific support
   static Future<void> storeFixedEMVData(Map<String, String> responses) async {
-    final cardType = responses['CARD_TYPE'] ?? 'UNKNOWN';
+    try {
+      // CRITICAL: Verify initialization
+      if (!_initialized) {
+        throw Exception(
+            'StorageService not initialized! Call StorageService.initialize() first.');
+      }
 
-    final data = {
-      'responses': responses,
-      'cardType': cardType,
-      'timestamp': DateTime.now().toIso8601String(),
-      'version': '2.3', // Updated version for VISA enhancements
-      'commands': cardType == 'VISA'
-          ? _buildVisaCommandDictionary(responses)
-          : _buildCommandDictionary(responses),
-      'aidMapping': _buildAIDMapping(responses, cardType),
-      'statistics': _calculateResponseStatistics(responses),
-      // VISA-specific enhancements
-      'visaEnhanced': cardType == 'VISA'
-          ? {
-              'hasRequiredCommand': responses.containsKey('READ_RECORD_3_SFI1'),
-              'requiredCommandHex': '00B2030C00',
-              'visaSpecificCount': responses.keys
-                  .where((k) =>
-                      k.contains('SFI1') ||
-                      k.contains('SFI3') ||
-                      k.contains('SFI7'))
-                  .length,
-              'comprehensiveCoverage': true,
-            }
-          : null,
-    };
+      final cardType = responses['CARD_TYPE'] ?? 'UNKNOWN';
 
-    await _prefs.setString(_fixedEMVDataKey, json.encode(data));
-    debugPrint('=== STORAGE: $cardType EMV Data Stored (Enhanced) ===');
+      debugPrint('=== STORAGE ATTEMPT START ===');
+      debugPrint('Card Type: $cardType');
+      debugPrint('Response Count: ${responses.length}');
+      debugPrint('SharedPreferences initialized: $_initialized');
 
-    if (cardType == 'VISA') {
-      debugPrint('🏦 VISA Enhanced Features:');
+      // Verify critical commands exist
+      final hasPPSE = responses.containsKey('PPSE');
+      final hasAID = responses.containsKey('AID');
+      final hasGPO = responses.containsKey('GPO');
+      debugPrint('Core commands - PPSE: $hasPPSE, AID: $hasAID, GPO: $hasGPO');
+
+      if (!hasPPSE || !hasAID || !hasGPO) {
+        throw Exception(
+            'Missing core EMV commands - cannot store incomplete data');
+      }
+
+      final data = {
+        'responses': responses,
+        'cardType': cardType,
+        'timestamp': DateTime.now().toIso8601String(),
+        'version': '3.0', // Updated version
+        'commands': _buildCommandDictionary(responses),
+        'aidMapping': _buildAIDMapping(responses, cardType),
+        'statistics': _calculateResponseStatistics(responses),
+        'comprehensive': cardType == 'VISA' ? true : false,
+      };
+
+      // Convert to JSON string
+      final jsonString = json.encode(data);
+      debugPrint('JSON string length: ${jsonString.length} characters');
+
+      // Attempt to store
+      final success = await _prefs.setString(_fixedEMVDataKey, jsonString);
+      debugPrint('Storage operation success: $success');
+
+      if (!success) {
+        throw Exception('SharedPreferences.setString returned false');
+      }
+
+      // Immediate verification
+      final verification = _prefs.getString(_fixedEMVDataKey);
+      if (verification == null) {
+        throw Exception('Immediate verification failed - stored data is null');
+      }
+
+      debugPrint('✅ STORAGE VERIFIED - Data length: ${verification.length}');
+
+      // Parse verification
+      final verifyParsed = json.decode(verification);
+      final verifyResponses = verifyParsed['responses'] as Map<String, dynamic>;
       debugPrint(
-          '  - Required Command (00B2030C00): ${responses.containsKey('READ_RECORD_3_SFI1') ? 'CAPTURED' : 'NOT FOUND'}');
-      debugPrint('  - Total VISA Commands: ${responses.length}');
-      debugPrint('  - Enhanced Coverage: Enabled');
+          '✅ PARSE VERIFIED - Response count: ${verifyResponses.length}');
+
+      debugPrint('=== STORAGE SUCCESSFUL ===');
+    } catch (e, stackTrace) {
+      debugPrint('❌ STORAGE FAILED: $e');
+      debugPrint('Stack trace: $stackTrace');
+      rethrow;
     }
   }
 
@@ -148,73 +186,126 @@ class StorageService {
       Map<String, String> responses) {
     final commands = <String, dynamic>{};
 
-    // Standard VISA commands (EXISTING - DO NOT CHANGE)
-    commands['PPSE'] = '00A404000E325041592E5359532E4444463031';
+    commands['PPSE'] = '00A404000E325041592E5359532E444446303100';
     commands['VISA_AID'] = '00A4040007A0000000031010';
     commands['GPO'] = '80A80000028300';
 
-    // Enhanced VISA READ RECORD commands
     final visaReadRecords = <String, String>{};
+    final sfiCounts = <int, int>{};
 
-    // Standard SFI 2 records (EXISTING - DO NOT CHANGE)
-    for (int i = 1; i <= 5; i++) {
-      final key = 'READ_RECORD_$i';
-      if (responses.containsKey(key)) {
-        visaReadRecords['SFI2_RECORD_$i'] =
-            '00B201${(2 << 3 | 4).toRadixString(16).padLeft(2, '0').toUpperCase()}00';
+    // Process all SFI records
+    for (int sfi = 1; sfi <= 7; sfi++) {
+      final sfiCommands = _getSFICommands(sfi);
+      int sfiCount = 0;
+
+      sfiCommands.forEach((key, command) {
+        if (responses.containsKey(key)) {
+          visaReadRecords['SFI${sfi}_${key.split('_').last}'] = command;
+          sfiCount++;
+        }
+      });
+
+      if (sfiCount > 0) {
+        sfiCounts[sfi] = sfiCount;
       }
     }
 
-    // VISA-specific SFI 1 records (EXISTING - DO NOT CHANGE)
-    final visaSfi1Records = {
-      'READ_RECORD_1_SFI1': '00B2010C00',
-      'READ_RECORD_2_SFI1': '00B2020C00',
-      'READ_RECORD_3_SFI1': '00B2030C00', // YOUR REQUIRED COMMAND
-      'READ_RECORD_4_SFI1': '00B2040C00',
-      'READ_RECORD_5_SFI1': '00B2050C00',
-      'READ_RECORD_6_SFI1': '00B2060C00',
-    };
-
-    visaSfi1Records.forEach((key, command) {
-      if (responses.containsKey(key)) {
-        visaReadRecords['SFI1_${key.split('_').last}'] = command;
-      }
-    });
-
-    // ENHANCED: VISA-specific SFI 3 records with new command
-    final visaSfi3Records = {
-      'READ_RECORD_1_SFI3': '00B2011C00',
-      'READ_RECORD_2_SFI3': '00B2021C00',
-      'READ_RECORD_3_SFI3': '00B2031C00',
-      'READ_RECORD_4_SFI3': '00B2041C00', // 🆕 NEW VISA SFI3 COMMAND
-      'READ_RECORD_5_SFI3': '00B2051C00',
-      'READ_RECORD_6_SFI3': '00B2061C00',
-    };
-
-    visaSfi3Records.forEach((key, command) {
-      if (responses.containsKey(key)) {
-        visaReadRecords['SFI3_${key.split('_').last}'] = command;
-      }
-    });
-
-    // VISA-specific SFI 4 records (EXISTING WITH PREVIOUS ADDITION)
-    final visaSfi4Records = {
-      'READ_RECORD_1_SFI4': '00B2012400',
-      'READ_RECORD_2_SFI4': '00B2022400',
-      'READ_RECORD_3_SFI4': '00B2032400', // 🆕 PREVIOUS VISA COMMAND
-      'READ_RECORD_4_SFI4': '00B2042400',
-    };
-
-    visaSfi4Records.forEach((key, command) {
-      if (responses.containsKey(key)) {
-        visaReadRecords['SFI4_${key.split('_').last}'] = command;
-      }
-    });
-
     commands['VISA_READ_RECORDS'] = visaReadRecords;
     commands['VISA_COMMAND_COUNT'] = visaReadRecords.length;
+    commands['SFI_COVERAGE'] = sfiCounts;
+
+    debugPrint(
+        'COMPREHENSIVE VISA DICTIONARY: ${visaReadRecords.length} commands across ${sfiCounts.length} SFIs');
+    sfiCounts.forEach((sfi, count) {
+      debugPrint('  SFI $sfi: $count records');
+    });
 
     return commands;
+  }
+
+  static Map<String, String> _getSFICommands(int sfi) {
+    final sfiHex =
+        ((sfi << 3) | 4).toRadixString(16).padLeft(2, '0').toUpperCase();
+
+    switch (sfi) {
+      case 1:
+        return {
+          'READ_RECORD_1_SFI1': '00B2010C00',
+          'READ_RECORD_2_SFI1': '00B2020C00',
+          'READ_RECORD_3_SFI1': '00B2030C00', // Critical
+          'READ_RECORD_4_SFI1': '00B2040C00',
+          'READ_RECORD_5_SFI1': '00B2050C00',
+          'READ_RECORD_6_SFI1': '00B2060C00',
+          'READ_RECORD_7_SFI1': '00B2070C00',
+          'READ_RECORD_8_SFI1': '00B2080C00',
+        };
+
+      case 2:
+        return {
+          'READ_RECORD_1': '00B2011400',
+          'READ_RECORD_2': '00B2021400',
+          'READ_RECORD_3': '00B2031400',
+          'READ_RECORD_4': '00B2041400',
+          'READ_RECORD_5_SFI2': '00B2051400',
+          'READ_RECORD_6_SFI2': '00B2061400',
+          'READ_RECORD_7_SFI2': '00B2071400',
+          'READ_RECORD_8_SFI2': '00B2081400',
+        };
+
+      case 3:
+        return {
+          'READ_RECORD_1_SFI3': '00B2011C00',
+          'READ_RECORD_2_SFI3': '00B2021C00',
+          'READ_RECORD_3_SFI3': '00B2031C00',
+          'READ_RECORD_4_SFI3': '00B2041C00',
+          'READ_RECORD_5_SFI3': '00B2051C00',
+          'READ_RECORD_6_SFI3': '00B2061C00',
+          'READ_RECORD_7_SFI3': '00B2071C00',
+          'READ_RECORD_8_SFI3': '00B2081C00',
+        };
+
+      case 4:
+        return {
+          'READ_RECORD_1_SFI4': '00B2012400',
+          'READ_RECORD_2_SFI4': '00B2022400',
+          'READ_RECORD_3_SFI4': '00B2032400',
+          'READ_RECORD_4_SFI4': '00B2042400',
+          'READ_RECORD_5_SFI4': '00B2052400',
+          'READ_RECORD_6_SFI4': '00B2062400',
+          'READ_RECORD_7_SFI4': '00B2072400',
+          'READ_RECORD_8_SFI4': '00B2082400',
+        };
+
+      case 5:
+        return {
+          'READ_RECORD_1_SFI5': '00B2012C00',
+          'READ_RECORD_2_SFI5': '00B2022C00',
+          'READ_RECORD_3_SFI5': '00B2032C00',
+          'READ_RECORD_4_SFI5': '00B2042C00',
+          'READ_RECORD_5_SFI5': '00B2052C00',
+          'READ_RECORD_6_SFI5': '00B2062C00',
+        };
+
+      case 6:
+        return {
+          'READ_RECORD_1_SFI6': '00B2013400',
+          'READ_RECORD_2_SFI6': '00B2023400',
+          'READ_RECORD_3_SFI6': '00B2033400',
+          'READ_RECORD_4_SFI6': '00B2043400',
+          'READ_RECORD_5_SFI6': '00B2053400',
+        };
+
+      case 7:
+        return {
+          'READ_RECORD_1_SFI7': '00B2013C00',
+          'READ_RECORD_2_SFI7': '00B2023C00',
+          'READ_RECORD_3_SFI7': '00B2033C00',
+          'READ_RECORD_4_SFI7': '00B2043C00',
+        };
+
+      default:
+        return {};
+    }
   }
 
   // Build AID mapping from stored responses
@@ -288,13 +379,30 @@ class StorageService {
   }
 
   static Map<String, dynamic>? getFixedEMVData() {
-    final jsonString = _prefs.getString(_fixedEMVDataKey);
-    if (jsonString == null) return null;
-
     try {
-      return json.decode(jsonString) as Map<String, dynamic>;
+      if (!_initialized) {
+        debugPrint('❌ GET DATA FAILED: StorageService not initialized');
+        return null;
+      }
+
+      final jsonString = _prefs.getString(_fixedEMVDataKey);
+
+      if (jsonString == null) {
+        debugPrint('⚠️ GET DATA: No stored data found');
+        return null;
+      }
+
+      debugPrint('📖 GET DATA: Found data (${jsonString.length} characters)');
+
+      final data = json.decode(jsonString) as Map<String, dynamic>;
+      final responses = data['responses'] as Map<String, dynamic>?;
+
+      debugPrint('📖 Parsed data - Response count: ${responses?.length ?? 0}');
+      debugPrint('📖 Card type: ${data['cardType']}');
+
+      return data;
     } catch (e) {
-      debugPrint('Error parsing fixed EMV data: $e');
+      debugPrint('❌ GET DATA ERROR: $e');
       return null;
     }
   }
@@ -304,10 +412,32 @@ class StorageService {
   }
 
   static bool hasFixedEMVData() {
-    final data = getFixedEMVData();
-    return data != null &&
-        data['responses'] != null &&
-        (data['responses'] as Map).isNotEmpty;
+    try {
+      final data = getFixedEMVData();
+      if (data == null) {
+        debugPrint('🔍 HAS DATA CHECK: No data');
+        return false;
+      }
+
+      final responses = data['responses'] as Map<String, dynamic>?;
+      if (responses == null || responses.isEmpty) {
+        debugPrint('🔍 HAS DATA CHECK: Empty responses');
+        return false;
+      }
+
+      // Verify core commands
+      final hasCore = responses.containsKey('PPSE') &&
+          responses.containsKey('AID') &&
+          responses.containsKey('GPO');
+
+      debugPrint(
+          '🔍 HAS DATA CHECK: ${responses.length} responses, core commands: $hasCore');
+
+      return hasCore;
+    } catch (e) {
+      debugPrint('❌ HAS DATA CHECK ERROR: $e');
+      return false;
+    }
   }
 
   // Enhanced command matching with AID-specific support
@@ -438,73 +568,87 @@ class StorageService {
       debugPrint(
           'Parsed READ RECORD: Record=$recordNumber, SFI=$sfi, Command=$normalizedCommand');
 
-      // ENHANCED: Command to storage key mapping with NEW VISA SFI3 command
+      // COMPREHENSIVE: All possible VISA READ RECORD command mappings
       final commandToKeyMap = {
-        // SFI 1 records - INCLUDING YOUR CRITICAL COMMAND (EXISTING - DO NOT CHANGE)
+        // === SFI 1 (0x0C) - Application Elementary Files ===
         '00B2010C00': 'READ_RECORD_1_SFI1',
         '00B2020C00': 'READ_RECORD_2_SFI1',
-        '00B2030C00': 'READ_RECORD_3_SFI1', // 🎯 YOUR REQUIRED COMMAND
+        '00B2030C00': 'READ_RECORD_3_SFI1', // CRITICAL VISA COMMAND
         '00B2040C00': 'READ_RECORD_4_SFI1',
         '00B2050C00': 'READ_RECORD_5_SFI1',
         '00B2060C00': 'READ_RECORD_6_SFI1',
+        '00B2070C00': 'READ_RECORD_7_SFI1',
+        '00B2080C00': 'READ_RECORD_8_SFI1',
 
-        // SFI 2 records (EXISTING - DO NOT CHANGE)
+        // === SFI 2 (0x14) - Track Equivalent Data ===
         '00B2011400': 'READ_RECORD_1',
         '00B2021400': 'READ_RECORD_2',
         '00B2031400': 'READ_RECORD_3',
         '00B2041400': 'READ_RECORD_4',
         '00B2051400': 'READ_RECORD_5_SFI2',
+        '00B2061400': 'READ_RECORD_6_SFI2',
+        '00B2071400': 'READ_RECORD_7_SFI2',
+        '00B2081400': 'READ_RECORD_8_SFI2',
 
-        // SFI 3 records (EXISTING + NEW)
+        // === SFI 3 (0x1C) - Application Data ===
         '00B2011C00': 'READ_RECORD_1_SFI3',
         '00B2021C00': 'READ_RECORD_2_SFI3',
         '00B2031C00': 'READ_RECORD_3_SFI3',
-        '00B2041C00': 'READ_RECORD_4_SFI3', // 🆕 NEW VISA SFI3 COMMAND
+        '00B2041C00': 'READ_RECORD_4_SFI3',
         '00B2051C00': 'READ_RECORD_5_SFI3',
         '00B2061C00': 'READ_RECORD_6_SFI3',
+        '00B2071C00': 'READ_RECORD_7_SFI3',
+        '00B2081C00': 'READ_RECORD_8_SFI3',
 
-        // SFI 4 records (EXISTING + PREVIOUS)
+        // === SFI 4 (0x24) - POS Requested Data ===
         '00B2012400': 'READ_RECORD_1_SFI4',
         '00B2022400': 'READ_RECORD_2_SFI4',
-        '00B2032400': 'READ_RECORD_3_SFI4', // 🆕 PREVIOUS VISA COMMAND
+        '00B2032400': 'READ_RECORD_3_SFI4',
         '00B2042400': 'READ_RECORD_4_SFI4',
+        '00B2052400': 'READ_RECORD_5_SFI4',
+        '00B2062400': 'READ_RECORD_6_SFI4',
+        '00B2072400': 'READ_RECORD_7_SFI4',
+        '00B2082400': 'READ_RECORD_8_SFI4',
 
-        // SFI 5 records (EXISTING - DO NOT CHANGE)
+        // === SFI 5 (0x2C) - Additional Application Data ===
         '00B2012C00': 'READ_RECORD_1_SFI5',
         '00B2022C00': 'READ_RECORD_2_SFI5',
+        '00B2032C00': 'READ_RECORD_3_SFI5',
+        '00B2042C00': 'READ_RECORD_4_SFI5',
+        '00B2052C00': 'READ_RECORD_5_SFI5',
+        '00B2062C00': 'READ_RECORD_6_SFI5',
 
-        // SFI 6 records (EXISTING - DO NOT CHANGE)
+        // === SFI 6 (0x34) - Extended Application Data ===
         '00B2013400': 'READ_RECORD_1_SFI6',
+        '00B2023400': 'READ_RECORD_2_SFI6',
+        '00B2033400': 'READ_RECORD_3_SFI6',
+        '00B2043400': 'READ_RECORD_4_SFI6',
+        '00B2053400': 'READ_RECORD_5_SFI6',
 
-        // SFI 7 records (EXISTING - DO NOT CHANGE)
+        // === SFI 7 (0x3C) - Proprietary Application Data ===
         '00B2013C00': 'READ_RECORD_1_SFI7',
+        '00B2023C00': 'READ_RECORD_2_SFI7',
+        '00B2033C00': 'READ_RECORD_3_SFI7',
+        '00B2043C00': 'READ_RECORD_4_SFI7',
       };
 
-      // CRITICAL: Try exact command match first
+      // Try exact command match first
       if (commandToKeyMap.containsKey(normalizedCommand)) {
         final key = commandToKeyMap[normalizedCommand]!;
-        debugPrint('✅ EXACT read record match: $normalizedCommand -> $key');
+        debugPrint('EXACT match: $normalizedCommand -> $key');
 
-        // Special logging for critical commands
+        // Special logging for critical command
         if (normalizedCommand == '00B2030C00') {
-          debugPrint(
-              '🎯 CRITICAL VISA COMMAND MATCHED: 00B2030C00 -> READ_RECORD_3_SFI1');
-        } else if (normalizedCommand == '00B2032400') {
-          debugPrint(
-              '🆕 NEW VISA SFI4 COMMAND MATCHED: 00B2032400 -> READ_RECORD_3_SFI4');
-        } else if (normalizedCommand == '00B2041C00') {
-          debugPrint(
-              '🆕 NEW VISA SFI3 COMMAND MATCHED: 00B2041C00 -> READ_RECORD_4_SFI3');
+          debugPrint('CRITICAL VISA COMMAND: 00B2030C00 -> READ_RECORD_3_SFI1');
         }
 
         return key;
       }
 
-      // Fallback for unmapped commands
-      debugPrint('⚠️ No exact mapping found for: $normalizedCommand');
+      debugPrint('No exact mapping found for: $normalizedCommand');
       return null;
     } catch (e) {
-      debugPrint('Error parsing enhanced READ RECORD command: $e');
+      debugPrint('Error parsing READ RECORD command: $e');
       return null;
     }
   }

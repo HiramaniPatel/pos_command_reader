@@ -70,10 +70,85 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _checkStoredData() {
     setState(() {
-      _hasStoredData = StorageService.hasFixedEMVData();
-      _storedEMVData = StorageService.getFixedEMVData();
+      debugPrint('=== HOME SCREEN DATA CHECK START ===');
+
+      // Check if StorageService is initialized
+      if (!StorageService.isInitialized()) {
+        debugPrint('❌ StorageService not initialized');
+        _hasStoredData = false;
+        _storedEMVData = null;
+        return;
+      }
+
+      // Perform comprehensive data check
+      bool dataExists = false;
+      Map<String, dynamic>? validData;
+
+      try {
+        // Method 1: Use the enhanced hasFixedEMVData
+        final hasData = StorageService.hasFixedEMVData();
+        debugPrint('hasFixedEMVData() result: $hasData');
+
+        if (hasData) {
+          // Method 2: Try to actually get the data
+          final data = StorageService.getFixedEMVData();
+          debugPrint(
+              'getFixedEMVData() result: ${data != null ? 'DATA FOUND' : 'NULL'}');
+
+          if (data != null) {
+            final responses = data['responses'] as Map<String, dynamic>?;
+            final cardType = data['cardType'] as String?;
+
+            debugPrint('Response count: ${responses?.length ?? 0}');
+            debugPrint('Card type: $cardType');
+
+            if (responses != null && responses.isNotEmpty) {
+              // Verify essential commands
+              final hasCore = responses.containsKey('PPSE') &&
+                  responses.containsKey('AID') &&
+                  responses.containsKey('GPO');
+
+              debugPrint('Has core commands: $hasCore');
+
+              if (hasCore) {
+                dataExists = true;
+                validData = data;
+                debugPrint('✅ VALID EMV DATA CONFIRMED');
+              } else {
+                debugPrint('⚠️ Data exists but missing core commands');
+              }
+            } else {
+              debugPrint('⚠️ Data structure exists but responses are empty');
+            }
+          } else {
+            debugPrint('⚠️ hasFixedEMVData=true but getFixedEMVData=null');
+          }
+        } else {
+          debugPrint('📭 No stored EMV data found');
+        }
+      } catch (e) {
+        debugPrint('❌ Error during data check: $e');
+        dataExists = false;
+        validData = null;
+      }
+
+      // Set final state
+      _hasStoredData = dataExists;
+      _storedEMVData = validData;
+
+      debugPrint('=== FINAL RESULT ===');
+      debugPrint('_hasStoredData: $_hasStoredData');
+      debugPrint(
+          'POS button will be: ${_hasStoredData ? 'ENABLED' : 'DISABLED'}');
+      debugPrint('===================');
+
       _buildAPDUData();
     });
+  }
+
+  void _forceRefreshData() {
+    debugPrint('🔄 FORCE REFRESH TRIGGERED');
+    _checkStoredData();
   }
 
   void _buildAPDUData() {
@@ -138,6 +213,14 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: const Text('EMV Card Simulator'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        actions: [
+          // Temporary debug button - remove after fixing
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _forceRefreshData,
+            tooltip: 'Debug: Force Refresh Data',
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16.0),

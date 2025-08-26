@@ -8,10 +8,30 @@ import 'services/storage_service.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize storage service
-  final prefs = await SharedPreferences.getInstance();
-  StorageService.initialize(prefs);
-  EMVTransactionService.initialize(prefs); // ADD THIS LINE
+  try {
+    // Initialize SharedPreferences
+    final prefs = await SharedPreferences.getInstance();
+    print('SharedPreferences initialized successfully');
+
+    // Initialize StorageService with error handling
+    StorageService.initialize(prefs);
+    print('StorageService initialized successfully');
+
+    // Initialize EMVTransactionService
+    EMVTransactionService.initialize(prefs);
+    print('EMVTransactionService initialized successfully');
+
+    // Verify initialization worked
+    if (!StorageService.isInitialized()) {
+      throw Exception('StorageService initialization failed');
+    }
+
+    print('All services initialized successfully');
+  } catch (e, stackTrace) {
+    print('CRITICAL ERROR in main(): $e');
+    print('Stack trace: $stackTrace');
+    // Still run the app but with error logging
+  }
 
   runApp(const EMVSimulatorApp());
 }

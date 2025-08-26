@@ -846,12 +846,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       // Add card type to responses
       responses['CARD_TYPE'] = cardType;
 
-      // ENHANCED: Store with multi-amount support for VISA
-      if (cardType == 'VISA') {
-        await StorageService.storeVisaMultiAmountData(responses); // NEW method
-      } else {
-        await StorageService.storeFixedEMVData(responses); // Existing method
-      }
+      await StorageService.storeFixedEMVData(responses); // Existing method
 
       // Create virtual card (existing logic - unchanged)
       final cardDetails = StorageService.extractCardDetails(responses);
@@ -983,9 +978,9 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
   Future<Map<String, String>> _performEnhancedReadRecords(IsoDep isoDep) async {
     final Map<String, String> readRecordResponses = {};
 
-    // ENHANCED: VISA-specific focused READ commands with NEW 00B2041C00
-    final focusedReadCommands = [
-      // Critical VISA SFI 1 commands (EXISTING - DO NOT CHANGE)
+    // COMPREHENSIVE: All possible VISA READ RECORD commands across all SFIs
+    final comprehensiveReadCommands = [
+      // === SFI 1 (0x0C) - Application Elementary Files ===
       {
         'name': 'READ_RECORD_1_SFI1',
         'command': '00B2010C00',
@@ -1016,100 +1011,312 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         'description': 'Read Record 5 from SFI 1',
         'priority': 'HIGH'
       },
+      {
+        'name': 'READ_RECORD_6_SFI1',
+        'command': '00B2060C00',
+        'description': 'Read Record 6 from SFI 1',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI1',
+        'command': '00B2070C00',
+        'description': 'Read Record 7 from SFI 1',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI1',
+        'command': '00B2080C00',
+        'description': 'Read Record 8 from SFI 1',
+        'priority': 'NORMAL'
+      },
 
-      // Key SFI 2 records (EXISTING - DO NOT CHANGE)
+      // === SFI 2 (0x14) - Track Equivalent Data ===
       {
         'name': 'READ_RECORD_1',
         'command': '00B2011400',
         'description': 'Read Record 1 from SFI 2',
-        'priority': 'NORMAL'
+        'priority': 'HIGH'
       },
       {
         'name': 'READ_RECORD_2',
         'command': '00B2021400',
         'description': 'Read Record 2 from SFI 2',
-        'priority': 'NORMAL'
+        'priority': 'HIGH'
       },
       {
         'name': 'READ_RECORD_3',
         'command': '00B2031400',
         'description': 'Read Record 3 from SFI 2',
-        'priority': 'NORMAL'
+        'priority': 'HIGH'
       },
       {
         'name': 'READ_RECORD_4',
         'command': '00B2041400',
         'description': 'Read Record 4 from SFI 2',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_5_SFI2',
+        'command': '00B2051400',
+        'description': 'Read Record 5 from SFI 2',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_6_SFI2',
+        'command': '00B2061400',
+        'description': 'Read Record 6 from SFI 2',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI2',
+        'command': '00B2071400',
+        'description': 'Read Record 7 from SFI 2',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI2',
+        'command': '00B2081400',
+        'description': 'Read Record 8 from SFI 2',
         'priority': 'NORMAL'
       },
 
-      // NEW: VISA-specific SFI 3 Record 4 (ADD THIS)
+      // === SFI 3 (0x1C) - Application Data ===
+      {
+        'name': 'READ_RECORD_1_SFI3',
+        'command': '00B2011C00',
+        'description': 'Read Record 1 from SFI 3',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI3',
+        'command': '00B2021C00',
+        'description': 'Read Record 2 from SFI 3',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI3',
+        'command': '00B2031C00',
+        'description': 'Read Record 3 from SFI 3',
+        'priority': 'HIGH'
+      },
       {
         'name': 'READ_RECORD_4_SFI3',
         'command': '00B2041C00',
-        'description': 'Read Record 4 from SFI 3 (VISA Extended)',
+        'description': 'Read Record 4 from SFI 3',
         'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_5_SFI3',
+        'command': '00B2051C00',
+        'description': 'Read Record 5 from SFI 3',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_6_SFI3',
+        'command': '00B2061C00',
+        'description': 'Read Record 6 from SFI 3',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI3',
+        'command': '00B2071C00',
+        'description': 'Read Record 7 from SFI 3',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI3',
+        'command': '00B2081C00',
+        'description': 'Read Record 8 from SFI 3',
+        'priority': 'NORMAL'
       },
 
-      // VISA SFI 4 commands (EXISTING + PREVIOUS ADDITION)
-      {
-        'name': 'READ_RECORD_3_SFI4',
-        'command': '00B2032400',
-        'description': 'Read Record 3 from SFI 4 (VISA Extended)',
-        'priority': 'HIGH'
-      },
+      // === SFI 4 (0x24) - POS Requested Data ===
       {
         'name': 'READ_RECORD_1_SFI4',
         'command': '00B2012400',
         'description': 'Read Record 1 from SFI 4 (POS Request)',
         'priority': 'CRITICAL'
       },
+      {
+        'name': 'READ_RECORD_2_SFI4',
+        'command': '00B2022400',
+        'description': 'Read Record 2 from SFI 4',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI4',
+        'command': '00B2032400',
+        'description': 'Read Record 3 from SFI 4',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_4_SFI4',
+        'command': '00B2042400',
+        'description': 'Read Record 4 from SFI 4',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_5_SFI4',
+        'command': '00B2052400',
+        'description': 'Read Record 5 from SFI 4',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_6_SFI4',
+        'command': '00B2062400',
+        'description': 'Read Record 6 from SFI 4',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI4',
+        'command': '00B2072400',
+        'description': 'Read Record 7 from SFI 4',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI4',
+        'command': '00B2082400',
+        'description': 'Read Record 8 from SFI 4',
+        'priority': 'NORMAL'
+      },
+
+      // === SFI 5 (0x2C) - Additional Application Data ===
+      {
+        'name': 'READ_RECORD_1_SFI5',
+        'command': '00B2012C00',
+        'description': 'Read Record 1 from SFI 5',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI5',
+        'command': '00B2022C00',
+        'description': 'Read Record 2 from SFI 5',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI5',
+        'command': '00B2032C00',
+        'description': 'Read Record 3 from SFI 5',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_4_SFI5',
+        'command': '00B2042C00',
+        'description': 'Read Record 4 from SFI 5',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_5_SFI5',
+        'command': '00B2052C00',
+        'description': 'Read Record 5 from SFI 5',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_6_SFI5',
+        'command': '00B2062C00',
+        'description': 'Read Record 6 from SFI 5',
+        'priority': 'NORMAL'
+      },
+
+      // === SFI 6 (0x34) - Extended Application Data ===
+      {
+        'name': 'READ_RECORD_1_SFI6',
+        'command': '00B2013400',
+        'description': 'Read Record 1 from SFI 6',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI6',
+        'command': '00B2023400',
+        'description': 'Read Record 2 from SFI 6',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI6',
+        'command': '00B2033400',
+        'description': 'Read Record 3 from SFI 6',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_4_SFI6',
+        'command': '00B2043400',
+        'description': 'Read Record 4 from SFI 6',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_5_SFI6',
+        'command': '00B2053400',
+        'description': 'Read Record 5 from SFI 6',
+        'priority': 'NORMAL'
+      },
+
+      // === SFI 7 (0x3C) - Proprietary Application Data ===
+      {
+        'name': 'READ_RECORD_1_SFI7',
+        'command': '00B2013C00',
+        'description': 'Read Record 1 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI7',
+        'command': '00B2023C00',
+        'description': 'Read Record 2 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI7',
+        'command': '00B2033C00',
+        'description': 'Read Record 3 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_4_SFI7',
+        'command': '00B2043C00',
+        'description': 'Read Record 4 from SFI 7',
+        'priority': 'NORMAL'
+      },
     ];
 
     // Only execute for VISA cards to preserve RuPay/MasterCard functionality
     if (_detectedCardType != 'VISA') {
       debugPrint(
-          '⚠️ Enhanced READ RECORD only for VISA cards - skipping for $_detectedCardType');
+          'Enhanced READ RECORD only for VISA cards - skipping for $_detectedCardType');
       return readRecordResponses;
     }
 
-    debugPrint('=== ENHANCED VISA READ RECORD OPERATIONS ===');
+    debugPrint('=== COMPREHENSIVE VISA READ RECORD OPERATIONS ===');
     debugPrint(
-        'Reading ${focusedReadCommands.length} VISA-specific commands...');
+        'Attempting ${comprehensiveReadCommands.length} VISA READ RECORD commands across all SFIs...');
 
     int successCount = 0;
+    int sfi1Success = 0,
+        sfi2Success = 0,
+        sfi3Success = 0,
+        sfi4Success = 0,
+        sfi5Success = 0,
+        sfi6Success = 0,
+        sfi7Success = 0;
 
-    for (final readCmd in focusedReadCommands) {
+    for (final readCmd in comprehensiveReadCommands) {
       try {
         final isCritical = readCmd['priority'] == 'CRITICAL';
-        final isNewSFI3Command = readCmd['command'] == '00B2041C00';
-        final isNewSFI4Command = readCmd['command'] == '00B2032400';
+        final command = readCmd['command'] as String;
+        final sfi = _extractSFIFromCommand(command);
 
-        if (isNewSFI3Command) {
-          debugPrint(
-              '🆕 NEW VISA SFI3 COMMAND - ${readCmd['name']}: ${readCmd['command']}');
-        } else if (isNewSFI4Command) {
-          debugPrint(
-              '🆕 NEW VISA SFI4 COMMAND - ${readCmd['name']}: ${readCmd['command']}');
-        } else {
-          debugPrint(
-              '📖 ${readCmd['priority']} - ${readCmd['name']}: ${readCmd['command']}');
-        }
+        debugPrint(
+            'Attempting ${readCmd['priority']} - ${readCmd['name']}: $command (SFI $sfi)');
 
         final result = await _sendAPDUCommand(
           isoDep: isoDep,
           commandName: readCmd['name']!,
-          commandHex: readCmd['command']!,
+          commandHex: command,
           description: readCmd['description']!,
           metadata: {
-            'sfi': _extractSFIFromCommand(readCmd['command']!),
-            'record': _extractRecordFromCommand(readCmd['command']!),
+            'sfi': sfi,
+            'record': _extractRecordFromCommand(command),
             'priority': readCmd['priority'],
-            'focusedReading': true,
-            'isNewVISACommand': isNewSFI3Command || isNewSFI4Command,
-            'commandType': isNewSFI3Command
-                ? 'NEW_SFI3'
-                : (isNewSFI4Command ? 'NEW_SFI4' : 'STANDARD'),
+            'comprehensiveReading': true,
+            'sfiGroup': 'SFI_$sfi',
           },
         );
 
@@ -1117,46 +1324,63 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
           readRecordResponses[readCmd['name']!] = result['responseHex']!;
           successCount++;
 
+          // Track success by SFI
+          switch (sfi) {
+            case 1:
+              sfi1Success++;
+              break;
+            case 2:
+              sfi2Success++;
+              break;
+            case 3:
+              sfi3Success++;
+              break;
+            case 4:
+              sfi4Success++;
+              break;
+            case 5:
+              sfi5Success++;
+              break;
+            case 6:
+              sfi6Success++;
+              break;
+            case 7:
+              sfi7Success++;
+              break;
+          }
+
           final responseLength = result['responseHex']!.length ~/ 2;
 
-          if (isNewSFI3Command) {
+          if (isCritical) {
             debugPrint(
-                '✅ NEW VISA SFI3 COMMAND SUCCESS: ${readCmd['name']} = $responseLength bytes');
-          } else if (isNewSFI4Command) {
+                'CRITICAL SUCCESS: ${readCmd['name']} = $responseLength bytes');
+          } else if (responseLength >= 146) {
             debugPrint(
-                '✅ NEW VISA SFI4 COMMAND SUCCESS: ${readCmd['name']} = $responseLength bytes');
+                'EXTENDED DATA: ${readCmd['name']} = $responseLength bytes');
           } else {
-            debugPrint('✅ ${readCmd['name']} success: $responseLength bytes');
-          }
-
-          if (responseLength >= 146) {
-            debugPrint(
-                '🎯 EXTENDED DATA: ${readCmd['name']} = $responseLength bytes');
+            debugPrint('SUCCESS: ${readCmd['name']} = $responseLength bytes');
           }
         } else {
-          if (isNewSFI3Command) {
-            debugPrint(
-                '⚠️ NEW VISA SFI3 COMMAND FAILED: ${readCmd['name']} = ${result['status']}');
-          } else if (isNewSFI4Command) {
-            debugPrint(
-                '⚠️ NEW VISA SFI4 COMMAND FAILED: ${readCmd['name']} = ${result['status']}');
-          } else {
-            debugPrint('❌ ${readCmd['name']} failed: ${result['status']}');
-          }
+          debugPrint('FAILED: ${readCmd['name']} = ${result['status']}');
         }
 
-        // Adaptive delay - slightly longer for new commands
-        final delayMs = (isNewSFI3Command || isNewSFI4Command)
-            ? 200
-            : (isCritical ? 150 : 100);
+        // Adaptive delay based on priority and success
+        final delayMs =
+            isCritical ? 180 : (readCmd['priority'] == 'HIGH' ? 120 : 80);
         await Future.delayed(Duration(milliseconds: delayMs));
       } catch (e) {
-        debugPrint('💥 ${readCmd['name']} exception: $e');
+        debugPrint('EXCEPTION: ${readCmd['name']} - $e');
       }
     }
 
+    debugPrint('=== COMPREHENSIVE VISA READING COMPLETE ===');
     debugPrint(
-        '✅ ENHANCED VISA reading complete: $successCount/${focusedReadCommands.length} successful');
+        'Total Success: $successCount/${comprehensiveReadCommands.length}');
+    debugPrint(
+        'SFI 1: $sfi1Success records, SFI 2: $sfi2Success records, SFI 3: $sfi3Success records');
+    debugPrint(
+        'SFI 4: $sfi4Success records, SFI 5: $sfi5Success records, SFI 6: $sfi6Success records, SFI 7: $sfi7Success records');
+
     return readRecordResponses;
   }
 
