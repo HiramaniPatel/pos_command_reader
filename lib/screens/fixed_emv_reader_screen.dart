@@ -1275,6 +1275,188 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         'description': 'Read Record 4 from SFI 7',
         'priority': 'NORMAL'
       },
+
+      // Additional SFI 1 records (you have 1-8, add 9-16 for complete coverage)
+      {
+        'name': 'READ_RECORD_9_SFI1',
+        'command': '00B2090C00',
+        'description': 'Read Record 9 from SFI 1',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_10_SFI1',
+        'command': '00B20A0C00',
+        'description': 'Read Record 10 from SFI 1',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_11_SFI1',
+        'command': '00B20B0C00',
+        'description': 'Read Record 11 from SFI 1',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_12_SFI1',
+        'command': '00B20C0C00',
+        'description': 'Read Record 12 from SFI 1',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 2 records (you have 1-8, add 9-12 for common coverage)
+      {
+        'name': 'READ_RECORD_9_SFI2',
+        'command': '00B2091400',
+        'description': 'Read Record 9 from SFI 2',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_10_SFI2',
+        'command': '00B20A1400',
+        'description': 'Read Record 10 from SFI 2',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 3 records (you have 1-8, add 9-12)
+      {
+        'name': 'READ_RECORD_9_SFI3',
+        'command': '00B2091C00',
+        'description': 'Read Record 9 from SFI 3',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_10_SFI3',
+        'command': '00B20A1C00',
+        'description': 'Read Record 10 from SFI 3',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 4 records (critical for POS compatibility)
+      {
+        'name': 'READ_RECORD_9_SFI4',
+        'command': '00B2092400',
+        'description': 'Read Record 9 from SFI 4',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_10_SFI4',
+        'command': '00B20A2400',
+        'description': 'Read Record 10 from SFI 4',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 5 records (you have 1-6, add 7-10)
+      {
+        'name': 'READ_RECORD_7_SFI5',
+        'command': '00B2072C00',
+        'description': 'Read Record 7 from SFI 5',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI5',
+        'command': '00B2082C00',
+        'description': 'Read Record 8 from SFI 5',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 6 records (you have 1-5, add 6-8)
+      {
+        'name': 'READ_RECORD_6_SFI6',
+        'command': '00B2063400',
+        'description': 'Read Record 6 from SFI 6',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI6',
+        'command': '00B2073400',
+        'description': 'Read Record 7 from SFI 6',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI6',
+        'command': '00B2083400',
+        'description': 'Read Record 8 from SFI 6',
+        'priority': 'NORMAL'
+      },
+
+      // Additional SFI 7 records (you have 1-4, add 5-8)
+      {
+        'name': 'READ_RECORD_5_SFI7',
+        'command': '00B2053C00',
+        'description': 'Read Record 5 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_6_SFI7',
+        'command': '00B2063C00',
+        'description': 'Read Record 6 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_7_SFI7',
+        'command': '00B2073C00',
+        'description': 'Read Record 7 from SFI 7',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_8_SFI7',
+        'command': '00B2083C00',
+        'description': 'Read Record 8 from SFI 7',
+        'priority': 'NORMAL'
+      },
+
+      // NEW SFI 8 records (missing from your implementation)
+      {
+        'name': 'READ_RECORD_1_SFI8',
+        'command': '00B2014400',
+        'description': 'Read Record 1 from SFI 8',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI8',
+        'command': '00B2024400',
+        'description': 'Read Record 2 from SFI 8',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_3_SFI8',
+        'command': '00B2034400',
+        'description': 'Read Record 3 from SFI 8',
+        'priority': 'HIGH'
+      },
+      {
+        'name': 'READ_RECORD_4_SFI8',
+        'command': '00B2044400',
+        'description': 'Read Record 4 from SFI 8',
+        'priority': 'NORMAL'
+      },
+
+      // NEW SFI 9 records (often used for additional data)
+      {
+        'name': 'READ_RECORD_1_SFI9',
+        'command': '00B2014C00',
+        'description': 'Read Record 1 from SFI 9',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI9',
+        'command': '00B2024C00',
+        'description': 'Read Record 2 from SFI 9',
+        'priority': 'NORMAL'
+      },
+
+      // NEW SFI 10 records (maximum SFI commonly used)
+      {
+        'name': 'READ_RECORD_1_SFI10',
+        'command': '00B2015400',
+        'description': 'Read Record 1 from SFI 10',
+        'priority': 'NORMAL'
+      },
+      {
+        'name': 'READ_RECORD_2_SFI10',
+        'command': '00B2025400',
+        'description': 'Read Record 2 from SFI 10',
+        'priority': 'NORMAL'
+      }
     ];
 
     // Only execute for VISA cards to preserve RuPay/MasterCard functionality

@@ -383,6 +383,53 @@ class _POSModeScreenState extends State<POSModeScreen> {
       'READ_RECORD_2_SFI7': '00B2023C00',
       'READ_RECORD_3_SFI7': '00B2033C00',
       'READ_RECORD_4_SFI7': '00B2043C00',
+
+      // Additional SFI 1 records
+      'READ_RECORD_9_SFI1': '00B2090C00',
+      'READ_RECORD_10_SFI1': '00B20A0C00',
+      'READ_RECORD_11_SFI1': '00B20B0C00',
+      'READ_RECORD_12_SFI1': '00B20C0C00',
+
+      // Additional SFI 2 records
+      'READ_RECORD_9_SFI2': '00B2091400',
+      'READ_RECORD_10_SFI2': '00B20A1400',
+
+      // Additional SFI 3 records
+      'READ_RECORD_9_SFI3': '00B2091C00',
+      'READ_RECORD_10_SFI3': '00B20A1C00',
+
+      // Additional SFI 4 records
+      'READ_RECORD_9_SFI4': '00B2092400',
+      'READ_RECORD_10_SFI4': '00B20A2400',
+
+      // Additional SFI 5 records
+      'READ_RECORD_7_SFI5': '00B2072C00',
+      'READ_RECORD_8_SFI5': '00B2082C00',
+
+      // Additional SFI 6 records
+      'READ_RECORD_6_SFI6': '00B2063400',
+      'READ_RECORD_7_SFI6': '00B2073400',
+      'READ_RECORD_8_SFI6': '00B2083400',
+
+      // Additional SFI 7 records
+      'READ_RECORD_5_SFI7': '00B2053C00',
+      'READ_RECORD_6_SFI7': '00B2063C00',
+      'READ_RECORD_7_SFI7': '00B2073C00',
+      'READ_RECORD_8_SFI7': '00B2083C00',
+
+      // NEW SFI 8 records
+      'READ_RECORD_1_SFI8': '00B2014400',
+      'READ_RECORD_2_SFI8': '00B2024400',
+      'READ_RECORD_3_SFI8': '00B2034400',
+      'READ_RECORD_4_SFI8': '00B2044400',
+
+      // NEW SFI 9 records
+      'READ_RECORD_1_SFI9': '00B2014C00',
+      'READ_RECORD_2_SFI9': '00B2024C00',
+
+      // NEW SFI 10 records
+      'READ_RECORD_1_SFI10': '00B2015400',
+      'READ_RECORD_2_SFI10': '00B2025400',
     };
 
     int cachedCount = 0;

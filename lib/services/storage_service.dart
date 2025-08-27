@@ -238,8 +238,14 @@ class StorageService {
           'READ_RECORD_6_SFI1': '00B2060C00',
           'READ_RECORD_7_SFI1': '00B2070C00',
           'READ_RECORD_8_SFI1': '00B2080C00',
+          // NEW ADDITIONS
+          'READ_RECORD_9_SFI1': '00B2090C00',
+          'READ_RECORD_10_SFI1': '00B20A0C00',
+          'READ_RECORD_11_SFI1': '00B20B0C00',
+          'READ_RECORD_12_SFI1': '00B20C0C00',
         };
 
+// Updated SFI 2 (add records 9-10)
       case 2:
         return {
           'READ_RECORD_1': '00B2011400',
@@ -250,8 +256,12 @@ class StorageService {
           'READ_RECORD_6_SFI2': '00B2061400',
           'READ_RECORD_7_SFI2': '00B2071400',
           'READ_RECORD_8_SFI2': '00B2081400',
+          // NEW ADDITIONS
+          'READ_RECORD_9_SFI2': '00B2091400',
+          'READ_RECORD_10_SFI2': '00B20A1400',
         };
 
+// Updated SFI 3 (add records 9-10)
       case 3:
         return {
           'READ_RECORD_1_SFI3': '00B2011C00',
@@ -262,8 +272,12 @@ class StorageService {
           'READ_RECORD_6_SFI3': '00B2061C00',
           'READ_RECORD_7_SFI3': '00B2071C00',
           'READ_RECORD_8_SFI3': '00B2081C00',
+          // NEW ADDITIONS
+          'READ_RECORD_9_SFI3': '00B2091C00',
+          'READ_RECORD_10_SFI3': '00B20A1C00',
         };
 
+// Updated SFI 4 (add records 9-10)
       case 4:
         return {
           'READ_RECORD_1_SFI4': '00B2012400',
@@ -274,8 +288,12 @@ class StorageService {
           'READ_RECORD_6_SFI4': '00B2062400',
           'READ_RECORD_7_SFI4': '00B2072400',
           'READ_RECORD_8_SFI4': '00B2082400',
+          // NEW ADDITIONS
+          'READ_RECORD_9_SFI4': '00B2092400',
+          'READ_RECORD_10_SFI4': '00B20A2400',
         };
 
+// Updated SFI 5 (add records 7-8)
       case 5:
         return {
           'READ_RECORD_1_SFI5': '00B2012C00',
@@ -284,8 +302,12 @@ class StorageService {
           'READ_RECORD_4_SFI5': '00B2042C00',
           'READ_RECORD_5_SFI5': '00B2052C00',
           'READ_RECORD_6_SFI5': '00B2062C00',
+          // NEW ADDITIONS
+          'READ_RECORD_7_SFI5': '00B2072C00',
+          'READ_RECORD_8_SFI5': '00B2082C00',
         };
 
+// Updated SFI 6 (add records 6-8)
       case 6:
         return {
           'READ_RECORD_1_SFI6': '00B2013400',
@@ -293,14 +315,47 @@ class StorageService {
           'READ_RECORD_3_SFI6': '00B2033400',
           'READ_RECORD_4_SFI6': '00B2043400',
           'READ_RECORD_5_SFI6': '00B2053400',
+          // NEW ADDITIONS
+          'READ_RECORD_6_SFI6': '00B2063400',
+          'READ_RECORD_7_SFI6': '00B2073400',
+          'READ_RECORD_8_SFI6': '00B2083400',
         };
 
+// Updated SFI 7 (add records 5-8)
       case 7:
         return {
           'READ_RECORD_1_SFI7': '00B2013C00',
           'READ_RECORD_2_SFI7': '00B2023C00',
           'READ_RECORD_3_SFI7': '00B2033C00',
           'READ_RECORD_4_SFI7': '00B2043C00',
+          // NEW ADDITIONS
+          'READ_RECORD_5_SFI7': '00B2053C00',
+          'READ_RECORD_6_SFI7': '00B2063C00',
+          'READ_RECORD_7_SFI7': '00B2073C00',
+          'READ_RECORD_8_SFI7': '00B2083C00',
+        };
+
+// NEW SFI 8 support
+      case 8:
+        return {
+          'READ_RECORD_1_SFI8': '00B2014400',
+          'READ_RECORD_2_SFI8': '00B2024400',
+          'READ_RECORD_3_SFI8': '00B2034400',
+          'READ_RECORD_4_SFI8': '00B2044400',
+        };
+
+// NEW SFI 9 support
+      case 9:
+        return {
+          'READ_RECORD_1_SFI9': '00B2014C00',
+          'READ_RECORD_2_SFI9': '00B2024C00',
+        };
+
+// NEW SFI 10 support
+      case 10:
+        return {
+          'READ_RECORD_1_SFI10': '00B2015400',
+          'READ_RECORD_2_SFI10': '00B2025400',
         };
 
       default:

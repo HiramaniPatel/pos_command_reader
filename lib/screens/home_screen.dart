@@ -227,60 +227,6 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // // Status Card
-            // Card(
-            //   child: Padding(
-            //     padding: const EdgeInsets.all(16.0),
-            //     child: Column(
-            //       crossAxisAlignment: CrossAxisAlignment.start,
-            //       children: [
-            //         Row(
-            //           children: [
-            //             Icon(
-            //               _hasStoredData ? Icons.check_circle : Icons.info,
-            //               color: _hasStoredData ? Colors.green : Colors.orange,
-            //             ),
-            //             const SizedBox(width: 8),
-            //             Text(
-            //               'EMV Data Status',
-            //               style: Theme.of(context).textTheme.titleMedium,
-            //             ),
-            //           ],
-            //         ),
-            //         const SizedBox(height: 8),
-            //         Text(
-            //           _hasStoredData
-            //               ? 'EMV card data is stored and ready for simulation'
-            //               : 'No EMV card data stored. Read a card first.',
-            //           style: Theme.of(context).textTheme.bodyMedium,
-            //         ),
-            //         if (_hasStoredData && _storedEMVData != null) ...[
-            //           const SizedBox(height: 8),
-            //           Text(
-            //             'Last read: ${_formatTimestamp(_storedEMVData!['timestamp'])}',
-            //             style:
-            //                 const TextStyle(color: Colors.grey, fontSize: 12),
-            //           ),
-            //           Text(
-            //             'Total transactions: ${_apduData.length}',
-            //             style:
-            //                 const TextStyle(color: Colors.grey, fontSize: 12),
-            //           ),
-            //           const SizedBox(height: 12),
-            //           OutlinedButton.icon(
-            //             onPressed: _clearStoredData,
-            //             icon: const Icon(Icons.delete),
-            //             label: const Text('Clear Stored Data'),
-            //           ),
-            //         ],
-            //       ],
-            //     ),
-            //   ),
-            // ),
-            //
-            // const SizedBox(height: 24),
-            //
-            // // Action Cards Row
             Row(
               children: [
                 // EMV Reader Card
@@ -364,78 +310,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-
-            // Stored APDU Data
-            // if (_apduData.isNotEmpty) ...[
-            //   const SizedBox(height: 24),
-            //   Row(
-            //     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            //     children: [
-            //       Text(
-            //         'Stored APDU Transactions',
-            //         style: Theme.of(context).textTheme.bodyMedium,
-            //       ),
-            //       Container(
-            //         padding:
-            //             const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            //         decoration: BoxDecoration(
-            //           color: Colors.blue[100],
-            //           borderRadius: BorderRadius.circular(12),
-            //         ),
-            //         child: Text(
-            //           '${_apduData.length} commands',
-            //           style: TextStyle(
-            //             fontSize: 12,
-            //             color: Colors.blue[800],
-            //             fontWeight: FontWeight.bold,
-            //           ),
-            //         ),
-            //       ),
-            //     ],
-            //   ),
-            //
-            //   const SizedBox(height: 16),
-            //
-            //   // APDU Transaction List
-            //   ...List.generate(_apduData.length, (index) {
-            //     return _buildAPDUCard(_apduData[index], index);
-            //   }),
-            // ],
-            //
-            // const SizedBox(height: 24),
-            //
-            // // Instructions Card
-            // const Card(
-            //   child: Padding(
-            //     padding: EdgeInsets.all(16.0),
-            //     child: Column(
-            //       crossAxisAlignment: CrossAxisAlignment.start,
-            //       children: [
-            //         Text(
-            //           'Extended EMV Command Sequence:',
-            //           style: TextStyle(fontWeight: FontWeight.bold),
-            //         ),
-            //         SizedBox(height: 8),
-            //         Text('1. PPSE: Selects payment environment'),
-            //         Text('2. AID: Selects Visa application'),
-            //         Text('3. GPO: Gets processing options'),
-            //         Text('4-7. READ RECORD: Reads application data'),
-            //         SizedBox(height: 12),
-            //         Text(
-            //           'READ RECORD Commands:',
-            //           style: TextStyle(fontWeight: FontWeight.bold),
-            //         ),
-            //         SizedBox(height: 4),
-            //         Text('• Records 1-4 from Short File Identifier (SFI) 2'),
-            //         Text('• Contains application data like PAN, track data'),
-            //         Text('• Used for transaction processing'),
-            //       ],
-            //     ),
-            //   ),
-            // ),
-            //
-            // // Add some bottom padding
-            // const SizedBox(height: 20),
           ],
         ),
       ),
