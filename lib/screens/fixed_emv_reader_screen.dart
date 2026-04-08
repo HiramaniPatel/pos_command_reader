@@ -6,6 +6,7 @@ import 'package:nfc_manager/nfc_manager.dart';
 import 'package:nfc_manager/platform_tags.dart';
 import 'package:pos_command_reader/services/apdu_service.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
+import 'package:pos_command_reader/services/g8_afl_reader.dart';
 
 import '../services/storage_service.dart';
 
@@ -53,6 +54,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
   String? _detectedCardBrand;
   String? _detectedAID;
   String? _dynamicGpoCommand;
+  String? _lastGpoResponseHex;
 
   String? _detectedCardType; // 'VISA' or 'RUPAY'
   bool _isRupayCard = false;
@@ -277,6 +279,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       if (gpoResult['status'] == 'Success' &&
           gpoResult['responseHex'] != null) {
         successfulResponses['GPO'] = gpoResult['responseHex']!;
+        _lastGpoResponseHex = gpoResult['responseHex'];
         debugPrint('✅ Smart GPO successful for $_detectedCardType');
       } else {
         debugPrint(
@@ -540,6 +543,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       );
 
       if (gpoResult['status'] == 'Success') {
+        _lastGpoResponseHex = gpoResult['responseHex'] as String?;
         debugPrint('✅ Dynamic MasterCard GPO executed successfully');
         debugPrint('MasterCard GPO Response: ${gpoResult['responseHex']}');
       } else {
@@ -579,6 +583,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
           );
 
           if (result['status'] == 'Success') {
+            _lastGpoResponseHex = result['responseHex'] as String?;
             debugPrint('✅ Static MasterCard GPO successful: $staticCommand');
             return result;
           } else {
@@ -783,6 +788,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
       );
 
       if (gpoResult['status'] == 'Success') {
+        _lastGpoResponseHex = gpoResult['responseHex'] as String?;
         debugPrint('✅ Dynamic RuPay GPO executed successfully');
         debugPrint('RuPay GPO Response: ${gpoResult['responseHex']}');
       } else {
@@ -822,6 +828,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
           );
 
           if (result['status'] == 'Success') {
+            _lastGpoResponseHex = result['responseHex'] as String?;
             debugPrint('✅ Static RuPay GPO successful: $staticCommand');
             return result;
           } else {
@@ -953,6 +960,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
         );
 
         if (gpoResult['status'] == 'Success') {
+          _lastGpoResponseHex = gpoResult['responseHex'] as String?;
           final responseLength = gpoResult['responseHex']!.length ~/ 2;
           debugPrint('✅ VISA \$50 GPO successful: $responseLength bytes');
 
@@ -977,6 +985,48 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
 
   Future<Map<String, String>> _performEnhancedReadRecords(IsoDep isoDep) async {
     final Map<String, String> readRecordResponses = {};
+
+    if (_lastGpoResponseHex != null) {
+      final aflCommands =
+          buildReadRecordCommandsFromGpoResponse(_lastGpoResponseHex!);
+      if (aflCommands != null && aflCommands.isNotEmpty) {
+        debugPrint(
+            '=== G8 AFL-BASED READ RECORD: ${aflCommands.length} targeted commands ===');
+        int aflSuccess = 0;
+        for (final cmd in aflCommands) {
+          try {
+            final result = await _sendAPDUCommand(
+              isoDep: isoDep,
+              commandName: cmd['name']!,
+              commandHex: cmd['command']!,
+              description:
+                  'G8 AFL-targeted READ RECORD (SFI ${cmd["sfi"]}, Rec ${cmd["record"]})',
+              metadata: {
+                'sfi': int.parse(cmd['sfi']!),
+                'record': int.parse(cmd['record']!),
+                'readMethod': 'G8_AFL',
+              },
+            );
+            if (result['status'] == 'Success') {
+              readRecordResponses[cmd['name']!] = result['responseHex']!;
+              aflSuccess++;
+            }
+            await Future.delayed(const Duration(milliseconds: 120));
+          } catch (e) {
+            debugPrint('G8 AFL READ RECORD error: $e');
+          }
+        }
+        debugPrint(
+            'G8 AFL READ RECORD done: $aflSuccess/${aflCommands.length} successful');
+        // If we got at least one record via AFL, return — do not run brute-force
+        if (aflSuccess > 0) return readRecordResponses;
+        debugPrint(
+            'G8 AFL path returned 0 records — falling back to brute-force sweep');
+      } else {
+        debugPrint(
+            'G8 AFL: tag 94 not found or empty — using brute-force fallback');
+      }
+    }
 
     // COMPREHENSIVE: All possible VISA READ RECORD commands across all SFIs
     final comprehensiveReadCommands = [
@@ -1462,7 +1512,7 @@ class _FixedEMVReaderScreenState extends State<FixedEMVReaderScreen> {
     // Only execute for VISA cards to preserve RuPay/MasterCard functionality
     if (_detectedCardType != 'VISA') {
       debugPrint(
-          'Enhanced READ RECORD only for VISA cards - skipping for $_detectedCardType');
+          'Brute-force sweep skipped for $_detectedCardType — AFL path was used.');
       return readRecordResponses;
     }
 

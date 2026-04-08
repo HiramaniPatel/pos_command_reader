@@ -1,14 +1,25 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/home_screen.dart';
+import 'services/firebase_log_service.dart';
+import 'services/pos_firebase_service.dart';
 import 'services/storage_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   try {
+    // Initialize Firebase
+    await Firebase.initializeApp();
+    print('Firebase initialized successfully');
+
+    // Initialize Firebase Log Service (loads device info)
+    await FirebaseLogService.initialize();
+    print('FirebaseLogService initialized successfully');
+
     // Initialize SharedPreferences
     final prefs = await SharedPreferences.getInstance();
     print('SharedPreferences initialized successfully');
@@ -20,6 +31,10 @@ void main() async {
     // Initialize EMVTransactionService
     EMVTransactionService.initialize(prefs);
     print('EMVTransactionService initialized successfully');
+
+    // Initialize POS Firebase service
+    await PosFirebaseService.initialize();
+    print('PosFirebaseService initialized successfully');
 
     // Verify initialization worked
     if (!StorageService.isInitialized()) {

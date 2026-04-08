@@ -1,22 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../services/storage_service.dart';
-import 'fixed_emv_reader_screen.dart';
+import '../widgets/card_display_widget.dart';
+import 'g8_emv_reader_screen.dart';
 import 'pos_mode_screen.dart';
-
-class APDUCommandResponse {
-  final String commandName;
-  final String commandHex;
-  final String responseHex;
-  final String description;
-
-  APDUCommandResponse({
-    required this.commandName,
-    required this.commandHex,
-    required this.responseHex,
-    required this.description,
-  });
-}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,47 +12,28 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _hasStoredData = false;
   Map<String, dynamic>? _storedEMVData;
-  List<APDUCommandResponse> _apduData = [];
-
-  static const Map<String, Map<String, String>> _fixedCommands = {
-    'PPSE': {
-      'command': '00A404000E325041592E5359532E4444463031',
-      'description': 'SELECT Payment System Environment'
-    },
-    'AID': {
-      'command': '00A4040007A0000000031010',
-      'description': 'SELECT Visa Application (A0000000031010)'
-    },
-    'GPO': {
-      'command':
-          '80A8000023832126000000000000010000000000000000035600000000000356250714001122334400',
-      'description': 'GET PROCESSING OPTIONS with PDOL data'
-    },
-    'READ_RECORD_1': {
-      'command': '00B2011400',
-      'description': 'READ RECORD 1 from SFI 2'
-    },
-    'READ_RECORD_2': {
-      'command': '00B2021400',
-      'description': 'READ RECORD 2 from SFI 2'
-    },
-    'READ_RECORD_3': {
-      'command': '00B2031400',
-      'description': 'READ RECORD 3 from SFI 2'
-    },
-    'READ_RECORD_4': {
-      'command': '00B2041400',
-      'description': 'READ RECORD 4 from SFI 2'
-    },
-  };
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkStoredData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkStoredData();
+    }
   }
 
   void _checkStoredData() {
@@ -142,63 +110,34 @@ class _HomeScreenState extends State<HomeScreen> {
           'POS button will be: ${_hasStoredData ? 'ENABLED' : 'DISABLED'}');
       debugPrint('===================');
 
-      _buildAPDUData();
     });
   }
 
   void _forceRefreshData() {
-    debugPrint('🔄 FORCE REFRESH TRIGGERED');
     _checkStoredData();
   }
 
-  void _buildAPDUData() {
-    _apduData.clear();
-
-    if (_storedEMVData != null && _storedEMVData!['responses'] != null) {
-      final responses = _storedEMVData!['responses'] as Map<String, dynamic>;
-
-      // Build APDU command-response pairs in order
-      final commandOrder = [
-        'PPSE',
-        'AID',
-        'GPO',
-        'READ_RECORD_1',
-        'READ_RECORD_2',
-        'READ_RECORD_3',
-        'READ_RECORD_4'
-      ];
-
-      for (final commandKey in commandOrder) {
-        if (responses.containsKey(commandKey) &&
-            _fixedCommands.containsKey(commandKey)) {
-          _apduData.add(APDUCommandResponse(
-            commandName: commandKey,
-            commandHex: _fixedCommands[commandKey]!['command']!,
-            responseHex: responses[commandKey] as String,
-            description: _fixedCommands[commandKey]!['description']!,
-          ));
-        }
-      }
-    }
-  }
-
-  void _navigateToEMVReader() async {
+  void _navigateToG8Reader() async {
     final result = await Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const FixedEMVReaderScreen()),
+      MaterialPageRoute(builder: (context) => const G8EMVReaderScreen()),
     );
 
+    // Always refresh state after returning from G8 reader,
+    // regardless of how the user navigated back.
+    _checkStoredData();
+
     if (result == true) {
-      _checkStoredData();
-      _showSnackBar('EMV data successfully stored!');
+      _showSnackBar('G8 EMV data successfully stored!');
     }
   }
 
-  void _navigateToPOSMode() {
-    Navigator.push(
+  void _navigateToPOSMode() async {
+    await Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => const POSModeScreen()),
     );
+    _checkStoredData();
   }
 
   void _showSnackBar(String message) {
@@ -214,11 +153,10 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('EMV Card Simulator'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
-          // Temporary debug button - remove after fixing
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: _forceRefreshData,
-            tooltip: 'Debug: Force Refresh Data',
+            tooltip: 'Refresh Data',
           ),
         ],
       ),
@@ -227,33 +165,39 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // Stored Card Display
+            if (_hasStoredData && _storedEMVData != null)
+              CardDisplayWidget.fromStoredData(_storedEMVData!),
+
+            if (_hasStoredData) const SizedBox(height: 16),
+
+            // Action buttons row
             Row(
               children: [
-                // EMV Reader Card
+                // G8 EMV Reader Card
                 Expanded(
                   child: Card(
                     child: InkWell(
-                      onTap: () => _navigateToEMVReader(),
+                      onTap: () => _navigateToG8Reader(),
                       borderRadius: BorderRadius.circular(12),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Column(
                           children: [
                             Icon(
-                              Icons.nfc,
+                              Icons.credit_card,
                               size: 32,
-                              color: Theme.of(context).primaryColor,
+                              color: Colors.orange,
                             ),
                             const SizedBox(height: 8),
                             const Text(
-                              'Read EMV Card',
+                              'Read Card',
                               style: TextStyle(fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(height: 4),
                             const Text(
-                              'Scan with 7 commands',
-                              style:
-                                  TextStyle(color: Colors.grey, fontSize: 12),
+                              'G8 EMV Reader',
+                              style: TextStyle(color: Colors.grey, fontSize: 12),
                               textAlign: TextAlign.center,
                             ),
                           ],
@@ -265,7 +209,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                 const SizedBox(width: 8),
 
-                // POS Simulation Card
+                // POS Mode Card
                 Expanded(
                   child: Card(
                     child: InkWell(
@@ -286,7 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                'POS Simulation',
+                                'POS Mode',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: _hasStoredData ? null : Colors.grey,
@@ -295,7 +239,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               const SizedBox(height: 4),
                               Text(
                                 _hasStoredData
-                                    ? 'Simulate stored card'
+                                    ? 'HCE Emulation'
                                     : 'Read card first',
                                 style: const TextStyle(
                                     color: Colors.grey, fontSize: 12),
@@ -310,6 +254,60 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
+
+            const SizedBox(height: 16),
+
+            // Status info
+            if (_hasStoredData && _storedEMVData != null) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.check_circle, size: 16, color: Colors.green),
+                          const SizedBox(width: 8),
+                          const Text(
+                            'Card Data Ready',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Type: ${_storedEMVData!['cardType'] ?? 'Unknown'} | '
+                        'Responses: ${(_storedEMVData!['responses'] as Map?)?.length ?? 0} | '
+                        'Stored: ${_storedEMVData!['timestamp'] ?? 'N/A'}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ] else ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      Icon(Icons.nfc, size: 48, color: Colors.grey.shade400),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'No card data stored',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Tap "Read Card" to scan an EMV card',
+                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

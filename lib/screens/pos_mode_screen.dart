@@ -7,6 +7,7 @@ import 'package:nfc_manager/nfc_manager.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 
 import '../models/pos_interaction.dart';
+import '../services/pos_firebase_service.dart';
 import '../services/storage_service.dart';
 
 class POSModeScreen extends StatefulWidget {
@@ -55,26 +56,63 @@ class _POSModeScreenState extends State<POSModeScreen> {
   bool _hceProperlyInitialized = false;
   bool _nfcSubsystemReady = false;
 
+  // Amount used during card reading (for mismatch detection)
+  String? _cardReadAmount;
+
   @override
   void initState() {
     super.initState();
     _loadStoredDataAndBuildCache();
     _initializeHCE();
     _setupMethodCallHandler();
-    _wakeUpNFCSubsystem();
-    _updateAndroidResponseCache();
-
-    _performCriticalHCEInitialization();
     _createVirtualCardIfNeeded();
     _loadVirtualCard();
   }
 
   @override
   void dispose() {
+    // Disable HCE when leaving screen
+    _forceStopHCE();
     _scrollController.dispose();
-    _amountController.dispose(); // NEW
-    _merchantController.dispose(); // NEW
+    _amountController.dispose();
+    _merchantController.dispose();
     super.dispose();
+  }
+
+  /// Stop HCE unconditionally (used on dispose/app close).
+  Future<void> _forceStopHCE() async {
+    try {
+      await _channel.invokeMethod('stopHCE');
+      _isHCEActive = false;
+      debugPrint('HCE disabled on screen close');
+    } catch (e) {
+      debugPrint('Error stopping HCE on dispose: $e');
+    }
+  }
+
+  /// Enable HCE - called when user taps the card.
+  /// Wakes up NFC subsystem, loads cache, and starts HCE.
+  Future<void> _enableHCE() async {
+    if (_isHCEActive) {
+      _stopHCE();
+      return;
+    }
+
+    setState(() {
+      _currentSequence = 'Preparing HCE...';
+    });
+
+    // Wake up NFC subsystem first
+    await _wakeUpNFCSubsystem();
+
+    // Load response cache into native
+    await _updateAndroidResponseCache();
+
+    // Initialize HCE with card type
+    await _performCriticalHCEInitialization();
+
+    // Start HCE
+    await _startHCE();
   }
 
   void _loadVirtualCard() {
@@ -284,6 +322,7 @@ class _POSModeScreenState extends State<POSModeScreen> {
         _storedCardType = fixedData['cardType'] as String?;
         _isRupayCard = _storedCardType == 'RUPAY';
         _isMasterCard = _storedCardType == 'MASTERCARD';
+        _cardReadAmount = _storedResponses['READ_AMOUNT'];
 
         // Check if this is $50 focused data
         final focusedAmount = fixedData['focusedAmount'] as String?;
@@ -574,27 +613,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
   }
 
   String? _getVisaExtendedResponse(String command, String? detectedAmount) {
-    if (_storedCardType != 'VISA' || detectedAmount == null) {
-      return null;
-    }
-
-    try {
-      final amountValue = double.parse(detectedAmount);
-
-      // Use proven responses for $100+ (your working system - unchanged)
-      if (amountValue >= 100.0) {
-        return _responseCache[command];
-      }
-
-      // For lower amounts, try to get extended response
-      if (amountValue < 100.0) {
-        return _getExtendedFormatResponse(command, amountValue);
-      }
-    } catch (e) {
-      debugPrint('Error in VISA extended response: $e');
-    }
-
-    return _responseCache[command]; // Fallback to your proven responses
+    if (_storedCardType != 'VISA') return null;
+    // Always use cached response regardless of amount
+    return _responseCache[command];
   }
 
   String? _getExtendedFormatResponse(String command, double amount) {
@@ -685,6 +706,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
           break;
         case 'onTransactionCompleted':
           _onTransactionCompleted(call.arguments);
+          break;
+        case 'onPosApduExchange':
+          _onPosApduExchange(Map<String, dynamic>.from(call.arguments as Map));
           break;
         case 'onDynamicModeEnabled':
           _onDynamicModeEnabled(call.arguments);
@@ -1571,6 +1595,18 @@ class _POSModeScreenState extends State<POSModeScreen> {
       }
     }
 
+    // VISA GENERATE_AC handling
+    if (!_isMasterCard && !_isRupayCard && normalizedCommand.startsWith('80AE')) {
+      debugPrint('🔐 VISA GENERATE AC detected');
+      final visaACResponse = _handleVisaGenerateAC(normalizedCommand);
+      _sendResponseUltraFast(visaACResponse);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _updateUIAsync(
+            commandHex, visaACResponse, '✅ VISA GENERATE AC', true, startTime);
+      });
+      return;
+    }
+
     // Existing logic for other card types (unchanged)
     if (_isMasterCard && normalizedCommand.startsWith('80AE')) {
       final generateACResponse = _handleGenerateACPattern(normalizedCommand);
@@ -1621,7 +1657,14 @@ class _POSModeScreenState extends State<POSModeScreen> {
     // Default response for unknown commands
     print('❓ Unknown: $normalizedCommand');
     _sendResponseUltraFast('6A82');
-    _updateUIAsync(commandHex, '6A82', '❓ Unknown Command', false, startTime);
+
+    // Log error to Firebase
+    PosFirebaseService.logError(
+      step: 'UNKNOWN_COMMAND',
+      message: 'No cached response for command',
+      commandHex: normalizedCommand,
+      detail: 'Card type: $_storedCardType, Cache size: ${_responseCache.length}',
+    );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _updateUIAsync(commandHex, '6A82',
@@ -1680,23 +1723,64 @@ class _POSModeScreenState extends State<POSModeScreen> {
         '🔧 Generating compatible GENERATE AC response for pattern: $pattern');
 
     switch (pattern.toUpperCase()) {
-      case '80AE9000': // AAC - Application Authentication Cryptogram (Decline)
+      case '80AE0000': // AAC - Application Authentication Cryptogram (Decline)
         print(
             '📱 Generating AAC (Application Authentication Cryptogram) response');
-        return '771E9F2701809F360200AA9F4B81F09F370411223344820225009000';
+        // CID=0x00 = AAC
+        return '77149F2701009F360200019F260800000000000000019000';
 
-      case '80AE1000': // ARQC - Authorization Request Cryptogram (Online)
+      case '80AE8000': // ARQC - Authorization Request Cryptogram (Online)
+      case '80AE9000':
         print('📱 Generating ARQC (Authorization Request Cryptogram) response');
-        return '771E9F2701809F360200109F4B81F09F370411223344820225009000';
+        // CID=0x80 = ARQC — but return TC to avoid online decline
+        return _buildTCResponse();
 
-      case '80AE5000': // TC - Transaction Certificate (Approved)
+      case '80AE4000': // TC - Transaction Certificate (Approved)
+      case '80AE5000':
         print('📱 Generating TC (Transaction Certificate) response');
-        return '771E9F2701809F360200509F4B81F09F370411223344820225009000';
+        // CID=0x40 = TC (offline approved)
+        return _buildTCResponse();
 
-      default: // Generic compatible response
-        print('📱 Generating generic GENERATE AC response');
-        return '771E9F2701809F360200019F4B81F09F370411223344820225009000';
+      default: // Any other GENERATE_AC → approve offline with TC
+        print('📱 Generating TC (offline approve) GENERATE AC response');
+        return _buildTCResponse();
     }
+  }
+
+  /// Build a proper TC (offline approved) GENERATE AC response.
+  /// Format: 77 14 9F2701 40 9F3602 0001 9F2608 0000000000000001 9000
+  String _buildTCResponse() {
+    // CID=0x40 = TC (Transaction Certificate = offline approved)
+    // ATC=0x0001, AC=fake 8-byte cryptogram
+    return '77149F2701409F360200019F260800000000000000019000';
+  }
+
+  /// Handle VISA GENERATE_AC: try cache first, then return TC offline approve.
+  String _handleVisaGenerateAC(String command) {
+    // Try exact command match
+    final exact = _responseCache[command];
+    if (exact != null) {
+      debugPrint('✅ VISA GENERATE AC: exact cache hit');
+      return exact;
+    }
+    // Try 4-byte pattern (80AE + P1 + P2)
+    final pattern = command.length >= 8 ? command.substring(0, 8) : command;
+    final patternResp = _responseCache[pattern];
+    if (patternResp != null) {
+      debugPrint('✅ VISA GENERATE AC: pattern cache hit ($pattern)');
+      return patternResp;
+    }
+    // Try generic stored responses
+    final generic = _responseCache['80AE'] ??
+        _storedResponses['GENERATE_AC_TC'] ??
+        _storedResponses['GENERATE_AC_ARQC'];
+    if (generic != null) {
+      debugPrint('✅ VISA GENERATE AC: generic cache hit');
+      return generic;
+    }
+    // Fallback: generate TC (offline approve) to prevent online decline
+    debugPrint('ℹ️ VISA GENERATE AC: no cache, returning TC offline approve');
+    return _buildTCResponse();
   }
 
 // ENHANCED: Handle GENERATE AC with pattern matching
@@ -1762,6 +1846,12 @@ class _POSModeScreenState extends State<POSModeScreen> {
       return hexToBytes(cachedResponse);
     } else {
       print('❌ AID REJECTED');
+      PosFirebaseService.logError(
+        step: 'AID_REJECTED',
+        message: 'POS requested AID not matching stored card type',
+        commandHex: normalizedCommand,
+        detail: 'Expected card type: $_storedCardType',
+      );
       return hexToBytes('6A82');
     }
   }
@@ -1774,13 +1864,84 @@ class _POSModeScreenState extends State<POSModeScreen> {
       print('🔄 GPO FALLBACK detected');
     }
 
+    // Extract and log the amount from the incoming GPO command
+    _extractAndLogGPOAmount(normalizedCommand);
+
     final cachedGpoResponse = _responseCache['80A8'] ?? _storedResponses['GPO'];
 
     if (cachedGpoResponse != null) {
+      PosFirebaseService.logEvent(
+        event: 'GPO_RESPONSE',
+        message: 'GPO response sent from cache',
+        data: {
+          'commandLength': normalizedCommand.length ~/ 2,
+          'responseLength': cachedGpoResponse.length ~/ 2,
+          'detectedAmount': _detectedAmount,
+        },
+      );
       return hexToBytes(cachedGpoResponse);
     }
 
+    PosFirebaseService.logError(
+      step: 'GPO_MISSING',
+      message: 'No GPO response cached',
+      commandHex: normalizedCommand,
+      detail: 'Card type: $_storedCardType',
+    );
     return hexToBytes('6A82');
+  }
+
+  /// Extract amount from incoming GPO PDOL data and log it.
+  void _extractAndLogGPOAmount(String gpoCommand) {
+    try {
+      // GPO format: 80A80000[Lc]83[len][PDOL data]00
+      // PDOL data contains tag values in the order defined by tag 9F38
+      // For VISA: TTQ(4) + Amount(6) + AmountOther(6) + ...
+      if (gpoCommand.length < 20) return;
+
+      // Skip header: 80A80000 + Lc(1byte=2hex) + 83 + len(1byte=2hex) = 14 hex chars
+      final pdolDataStart = 14;
+      if (gpoCommand.length <= pdolDataStart + 8) return;
+
+      final pdolData = gpoCommand.substring(pdolDataStart);
+      // TTQ is first 4 bytes (8 hex chars), then Amount is next 6 bytes (12 hex chars)
+      if (pdolData.length >= 20) {
+        final amountHex = pdolData.substring(8, 20); // 6 bytes after TTQ
+        // BCD amount: e.g., "000000010000" = 100.00
+        final amountValue = int.tryParse(amountHex) ?? 0;
+        final amountDecimal = amountValue / 100.0;
+
+        if (amountDecimal > 0) {
+          _logDebug('💰 GPO Amount detected: $amountDecimal (raw: $amountHex)');
+
+          // Check for amount mismatch with card read amount
+          final readAmount = double.tryParse(_cardReadAmount ?? '') ?? 0;
+          final isMismatch =
+              readAmount > 0 && (amountDecimal - readAmount).abs() > 0.01;
+
+          PosFirebaseService.logEvent(
+            event: 'GPO_AMOUNT_DETECTED',
+            message: isMismatch
+                ? 'AMOUNT MISMATCH: POS=$amountDecimal vs CardRead=$readAmount'
+                : 'Amount from POS GPO: $amountDecimal',
+            data: {
+              'amountRaw': amountHex,
+              'amountDecimal': amountDecimal.toStringAsFixed(2),
+              'cardReadAmount': _cardReadAmount ?? 'unknown',
+              'amountMismatch': isMismatch,
+              'ttq': pdolData.substring(0, 8),
+            },
+          );
+
+          if (isMismatch) {
+            _logDebug(
+                '⚠️ AMOUNT MISMATCH: POS requests $amountDecimal but card was read with $readAmount');
+          }
+        }
+      }
+    } catch (e) {
+      _logDebug('⚠️ Could not extract GPO amount: $e');
+    }
   }
 
   String? findReadRecordResponse(String hexCommand) {
@@ -1872,17 +2033,82 @@ class _POSModeScreenState extends State<POSModeScreen> {
   }
 
   void _onHCEDeactivated(Map<String, dynamic> args) {
-    print('❌ HCE Deactivated');
-    print('❌ Card Type: ${args['cardType']}');
+    final reasonText = args['reasonText'] as String? ?? 'Unknown';
+    final lastCmd = args['lastCommand'] as String? ?? '';
+    final totalProcessed = args['totalProcessed'] as int? ?? 0;
+    final ppseResponded = args['ppseResponded'] as bool? ?? false;
+    final aidResponded = args['aidResponded'] as bool? ?? false;
+    final gpoResponded = args['gpoResponded'] as bool? ?? false;
+
+    print('❌ HCE Deactivated: $reasonText');
+    print('❌ Last Command: $lastCmd');
+    print('❌ Total Processed: $totalProcessed');
+    print('❌ Flow: PPSE=$ppseResponded, AID=$aidResponded, GPO=$gpoResponded');
+
+    // Log disconnect to Firebase with last APDU info and flow state
+    PosFirebaseService.logDisconnect(
+      reason: reasonText,
+      lastCommand: lastCmd,
+      totalProcessed: totalProcessed,
+      ppseResponded: ppseResponded,
+      aidResponded: aidResponded,
+      gpoResponded: gpoResponded,
+    );
+
+    // End Firebase session
+    PosFirebaseService.endSession(
+      status: totalProcessed > 0 ? 'COMPLETED' : 'DISCONNECTED',
+      errorMessage: totalProcessed == 0 ? 'POS disconnected without any APDU exchange' : null,
+    );
 
     setState(() {
       _isHCEActive = false;
       _visaAIDSelected = false;
       _deactivationPrevented = false;
-      _currentSequence = 'HCE deactivated - Transaction complete';
+      _currentSequence = 'HCE deactivated - $reasonText (${totalProcessed} cmds)';
     });
 
-    _showSnackBar('HCE deactivated - Transaction complete');
+    _showSnackBar('POS interaction ended: $reasonText');
+  }
+
+  /// Handle APDU exchange notification from native HCE service.
+  /// Logs every command/response pair to Firebase for debugging.
+  void _onPosApduExchange(Map<String, dynamic> args) {
+    final commandHex = args['commandHex'] as String? ?? '';
+    final responseHex = args['responseHex'] as String? ?? '';
+    final description = args['description'] as String? ?? '';
+    final commandType = args['commandType'] as String? ?? '';
+    final matched = args['matched'] as bool? ?? false;
+    final sequence = args['sequence'] as int? ?? 0;
+    final processingTimeMs = args['processingTimeMs'] as int?;
+    final sw1sw2 = args['sw1sw2'] as String?;
+    final swDescription = args['swDescription'] as String?;
+    final commandLength = args['commandLength'] as int?;
+    final responseLength = args['responseLength'] as int?;
+
+    // Start POS Firebase session on first APDU if not already started
+    if (sequence == 1 && !PosFirebaseService.hasActiveSession) {
+      PosFirebaseService.startSession(
+        cardType: _storedCardType ?? 'UNKNOWN',
+        cachedResponseCount: _responseCache.length,
+        readAmount: _cardReadAmount,
+      );
+    }
+
+    // Log to Firebase with full details
+    PosFirebaseService.logApdu(
+      commandHex: commandHex,
+      responseHex: responseHex,
+      description: description,
+      commandType: commandType,
+      matched: matched,
+      processingTimeMs: processingTimeMs,
+      sw1sw2: sw1sw2,
+      swDescription: swDescription,
+      commandLength: commandLength,
+      responseLength: responseLength,
+      error: matched ? null : 'No cached response found for command',
+    );
   }
 
   void _debugPrintStoredResponses() {
@@ -1959,6 +2185,13 @@ class _POSModeScreenState extends State<POSModeScreen> {
       // Now start HCE - subsystem should be ready
       await _channel.invokeMethod('startHCE');
 
+      // Start Firebase POS session with config details
+      await PosFirebaseService.startSession(
+        cardType: _storedCardType ?? 'UNKNOWN',
+        cachedResponseCount: _responseCache.length,
+        readAmount: _cardReadAmount,
+      );
+
       setState(() {
         _isHCEActive = true;
         _visaAIDSelected = false;
@@ -1980,6 +2213,11 @@ class _POSModeScreenState extends State<POSModeScreen> {
               : '🚀 Visa HCE started - Standard mode');
     } catch (e) {
       debugPrint('❌ HCE start failed: $e');
+      PosFirebaseService.logError(
+        step: 'HCE_START',
+        message: 'Failed to start HCE',
+        detail: e.toString(),
+      );
       _showSnackBar('Error starting HCE: ${e.toString()}');
     }
   }
@@ -2140,24 +2378,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // _buildStatusCard(),
-            // const SizedBox(height: 16),
             _buildVirtualCard(),
-            // const SizedBox(height: 16),
-            // _buildDebugSection(), // Add this line
-            // const SizedBox(height: 16),
-            // _buildCacheStatusCard(),
-            // const SizedBox(height: 16),
-            // _buildStatisticsCard(),
-            //
-            // const SizedBox(height: 16),
-            // _buildEnhancedDynamicPOSMode(),
-            // const SizedBox(height: 16),
-            // _buildAmountDetectionHistory(),
-            // const SizedBox(height: 16),
-            // _buildControlButtons(),
-            // const SizedBox(height: 16),
-            // _buildInteractionsList(),
+            const SizedBox(height: 16),
+            _buildInteractionsLog(),
           ],
         ),
       ),
@@ -2243,11 +2466,10 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     return GestureDetector(
       onTap: () {
-        if (_isHCESupported && !_isHCEActive) {
-          _startHCE();
-        }
-        if (_isHCEActive && !_deactivationPrevented) {
-          _stopHCE();
+        if (_isHCESupported) {
+          _enableHCE();
+        } else {
+          _showSnackBar('HCE not supported on this device');
         }
       },
       child: Card(
@@ -2391,6 +2613,194 @@ class _POSModeScreenState extends State<POSModeScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildInteractionsLog() {
+    if (_interactions.isEmpty) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Icon(Icons.point_of_sale, size: 48, color: Colors.grey.shade400),
+              const SizedBox(height: 8),
+              Text(
+                _isHCEActive
+                    ? 'Waiting for POS commands...'
+                    : 'Tap the card above to start HCE',
+                style: const TextStyle(color: Colors.grey),
+              ),
+              if (_currentSequence.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _currentSequence,
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    final errorCount = _interactions.where((i) => !i.isMatched).length;
+    final successCount = _interactions.where((i) => i.isMatched).length;
+
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'POS Interactions (${_interactions.length})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '$successCount OK',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.green.shade700,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    if (errorCount > 0) ...[
+                      const SizedBox(width: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$errorCount ERR',
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.red.shade700,
+                              fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: () => setState(() => _interactions.clear()),
+                      child: const Icon(Icons.clear_all,
+                          size: 20, color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (_currentSequence.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Text(
+                _currentSequence,
+                style: const TextStyle(color: Colors.grey, fontSize: 11),
+              ),
+            ),
+          const Divider(),
+          ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _interactions.length > 50 ? 50 : _interactions.length,
+            itemBuilder: (context, index) {
+              final interaction = _interactions[index];
+              final isError = !interaction.isMatched;
+              final cmdPreview = interaction.receivedCommand.length > 20
+                  ? '${interaction.receivedCommand.substring(0, 20)}...'
+                  : interaction.receivedCommand;
+
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isError
+                      ? Colors.red.shade50
+                      : (index.isEven ? Colors.grey.shade50 : null),
+                  border: isError
+                      ? Border(
+                          left: BorderSide(
+                              color: Colors.red.shade400, width: 3))
+                      : null,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          isError ? Icons.error_outline : Icons.check_circle,
+                          size: 14,
+                          color: isError ? Colors.red : Colors.green,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            interaction.commandDescription,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isError
+                                  ? Colors.red.shade700
+                                  : Colors.black87,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${interaction.sentResponse.length ~/ 2}B',
+                          style: const TextStyle(
+                              fontSize: 10, color: Colors.grey),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'CMD: $cmdPreview',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                        color: isError
+                            ? Colors.red.shade400
+                            : Colors.grey.shade600,
+                      ),
+                    ),
+                    if (isError)
+                      Text(
+                        'RSP: ${interaction.sentResponse} (No match)',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                          color: Colors.red.shade400,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

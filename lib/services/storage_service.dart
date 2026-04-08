@@ -93,14 +93,25 @@ class StorageService {
             'Missing core EMV commands - cannot store incomplete data');
       }
 
+      // Run data validation
+      final validation = validateEMVData(responses);
+      debugPrint('Validation result: ${validation['isValid']}');
+      if ((validation['errors'] as List).isNotEmpty) {
+        debugPrint('Validation errors: ${validation['errors']}');
+      }
+      if ((validation['warnings'] as List).isNotEmpty) {
+        debugPrint('Validation warnings: ${validation['warnings']}');
+      }
+
       final data = {
         'responses': responses,
         'cardType': cardType,
         'timestamp': DateTime.now().toIso8601String(),
-        'version': '3.0', // Updated version
+        'version': '3.1',
         'commands': _buildCommandDictionary(responses),
         'aidMapping': _buildAIDMapping(responses, cardType),
         'statistics': _calculateResponseStatistics(responses),
+        'validation': validation,
         'comprehensive': cardType == 'VISA' ? true : false,
       };
 
@@ -410,6 +421,7 @@ class StorageService {
       'hasCore': _hasCoreResponses(responses),
       'readRecordCount': 0,
       'averageResponseLength': 0,
+      'readMethod': responses.values.isNotEmpty ? 'afl_or_brute_force' : 'none',
       'supportedCommands': <String>[],
     };
 
@@ -431,6 +443,122 @@ class StorageService {
 
   static bool _hasCoreResponses(Map<String, String> responses) {
     return responses.containsKey('PPSE') && responses.containsKey('AID');
+  }
+
+  // ===========================================================================
+  // EMV Data Validation (Requirement 1)
+  // ===========================================================================
+
+  /// Validate all captured EMV data and return a validation report.
+  /// Called after card reading to ensure data integrity before storage.
+  static Map<String, dynamic> validateEMVData(Map<String, String> responses) {
+    final errors = <String>[];
+    final warnings = <String>[];
+    final validated = <String, bool>{};
+
+    // 1. Validate PAN
+    final pan = responses['PAN'];
+    if (pan != null && pan.isNotEmpty) {
+      if (pan.length < 13 || pan.length > 19) {
+        errors.add('PAN length invalid: ${pan.length} digits (expected 13-19)');
+        validated['PAN'] = false;
+      } else if (!RegExp(r'^\d+$').hasMatch(pan)) {
+        errors.add('PAN contains non-numeric characters');
+        validated['PAN'] = false;
+      } else {
+        validated['PAN'] = true;
+      }
+    } else {
+      warnings.add('PAN not present in card data');
+      validated['PAN'] = false;
+    }
+
+    // 2. Validate Expiry Date
+    final expiry = responses['EXPIRY_DATE'];
+    if (expiry != null && expiry.isNotEmpty) {
+      if (expiry.length != 4 && expiry.length != 6) {
+        errors.add('Expiry format invalid: $expiry (expected YYMM or YYMMDD)');
+        validated['EXPIRY'] = false;
+      } else {
+        final year = int.tryParse(expiry.substring(0, 2));
+        final month = int.tryParse(expiry.substring(2, 4));
+        if (year == null || month == null || month < 1 || month > 12) {
+          errors.add('Expiry date values invalid: year=$year, month=$month');
+          validated['EXPIRY'] = false;
+        } else {
+          validated['EXPIRY'] = true;
+        }
+      }
+    } else {
+      warnings.add('Expiry date not present');
+      validated['EXPIRY'] = false;
+    }
+
+    // 3. Validate APDU responses end with 9000
+    for (final key in ['PPSE', 'AID', 'GPO']) {
+      final resp = responses[key];
+      if (resp != null && resp.isNotEmpty) {
+        if (resp.length >= 4 &&
+            resp.substring(resp.length - 4).toUpperCase() == '9000') {
+          validated[key] = true;
+        } else {
+          errors.add('$key response does not end with 9000: '
+              '...${resp.substring(resp.length > 8 ? resp.length - 8 : 0)}');
+          validated[key] = false;
+        }
+      }
+    }
+
+    // 4. Validate READ RECORD responses
+    int validRecords = 0;
+    int totalRecords = 0;
+    for (final entry in responses.entries) {
+      if (entry.key.startsWith('READ_RECORD')) {
+        totalRecords++;
+        if (entry.value.length >= 4 &&
+            entry.value.substring(entry.value.length - 4).toUpperCase() ==
+                '9000') {
+          validRecords++;
+        } else {
+          warnings.add('${entry.key} response missing 9000 status');
+        }
+      }
+    }
+    validated['READ_RECORDS'] = totalRecords > 0 && validRecords == totalRecords;
+
+    // 5. Validate card type
+    final cardType = responses['CARD_TYPE'] ?? 'UNKNOWN';
+    final validTypes = ['VISA', 'MASTERCARD', 'RUPAY', 'AMEX', 'DISCOVER', 'JCB'];
+    validated['CARD_TYPE'] =
+        validTypes.contains(cardType.toUpperCase());
+    if (!validated['CARD_TYPE']! && cardType != 'UNKNOWN') {
+      warnings.add('Unrecognized card type: $cardType');
+    }
+
+    // 6. Validate hex format of all responses
+    final hexPattern = RegExp(r'^[0-9A-Fa-f]*$');
+    for (final entry in responses.entries) {
+      if (entry.key == 'CARD_TYPE' ||
+          entry.key == 'G8_LOG' ||
+          entry.key == 'ISSUER_COUNTRY_NAME' ||
+          entry.key == 'APPLICATION_LABEL') {
+        continue;
+      }
+      if (!hexPattern.hasMatch(entry.value)) {
+        warnings.add('${entry.key} contains non-hex characters');
+      }
+    }
+
+    final isValid = errors.isEmpty;
+    return {
+      'isValid': isValid,
+      'errors': errors,
+      'warnings': warnings,
+      'validated': validated,
+      'totalFields': responses.length,
+      'validRecords': validRecords,
+      'totalRecords': totalRecords,
+    };
   }
 
   static Map<String, dynamic>? getFixedEMVData() {

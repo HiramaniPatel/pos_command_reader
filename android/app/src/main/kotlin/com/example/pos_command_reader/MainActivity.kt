@@ -3,22 +3,35 @@ package com.example.pos_command_reader
 import android.content.Context
 import android.nfc.NfcAdapter
 import android.nfc.NfcManager
+import android.nfc.Tag
+import android.os.Bundle
+import android.os.PowerManager
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.util.Log
 
 class MainActivity: FlutterActivity() {
     private val CHANNEL = "emv_hce_channel"
     private val NFC_CHANNEL = "emv_nfc_channel"
+    private val G8_CHANNEL = "g8_emv_reader_channel"
     private var nfcAdapter: NfcAdapter? = null
+    private var g8Reader: G8EMVReader? = null
+    private var flutterEngineInstance: FlutterEngine? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngineInstance = flutterEngine
 
         val nfcManager = getSystemService(Context.NFC_SERVICE) as NfcManager
         nfcAdapter = nfcManager.defaultAdapter
+
+        // Initialize G8 Reader
+        g8Reader = G8EMVReader(this)
 
         // HCE Method Channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -30,10 +43,12 @@ class MainActivity: FlutterActivity() {
                 }
                 "startHCE" -> {
                     startHCE()
+                    acquireWakeLock()
                     result.success(null)
                 }
                 "stopHCE" -> {
                     stopHCE()
+                    releaseWakeLock()
                     result.success(null)
                 }
                 "sendResponse" -> {
@@ -148,10 +163,89 @@ class MainActivity: FlutterActivity() {
             }
         }
 
+        // G8 EMV Reader Method Channel
+        val g8Channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, G8_CHANNEL)
+        g8Reader?.setMethodChannel(g8Channel)
+        
+        g8Channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startG8Reading" -> {
+                    try {
+                        // Enable reader mode for G8
+                        enableG8ReaderMode()
+                        result.success(mapOf("status" to "started", "message" to "G8 reader mode enabled"))
+                    } catch (e: Exception) {
+                        result.error("G8_START_FAILED", e.message, null)
+                    }
+                }
+                "stopG8Reading" -> {
+                    try {
+                        disableG8ReaderMode()
+                        result.success(mapOf("status" to "stopped", "message" to "G8 reader mode disabled"))
+                    } catch (e: Exception) {
+                        result.error("G8_STOP_FAILED", e.message, null)
+                    }
+                }
+                "isG8Available" -> {
+                    result.success(nfcAdapter != null && nfcAdapter!!.isEnabled)
+                }
+                "setTransactionParams" -> {
+                    try {
+                        val amountBcd = call.argument<String>("amountBcd")
+                        val countryCode = call.argument<String>("countryCode")
+                        val currencyCode = call.argument<String>("currencyCode")
+                        g8Reader?.setTransactionParams(amountBcd, countryCode, currencyCode)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("SET_PARAMS_FAILED", e.message, null)
+                    }
+                }
+                else -> {
+                    result.notImplemented()
+                }
+            }
+        }
+
         // Set up communication with HCE service
         EMVHCEService.setMethodChannel(
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         )
+    }
+
+    private fun enableG8ReaderMode() {
+        nfcAdapter?.let { adapter ->
+            if (adapter.isEnabled) {
+                // Enable reader mode matching TalkToYourCreditCardG8-master reference:
+                // All NFC types + no platform sounds for reliable EMV reading
+                val flags = NfcAdapter.FLAG_READER_NFC_A or
+                           NfcAdapter.FLAG_READER_NFC_B or
+                           NfcAdapter.FLAG_READER_NFC_F or
+                           NfcAdapter.FLAG_READER_NFC_V or
+                           NfcAdapter.FLAG_READER_NFC_BARCODE or
+                           NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+
+                // Work around for some broken NFC firmware that polls the card too fast
+                val options = Bundle()
+                options.putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250)
+
+                adapter.enableReaderMode(this, g8Reader, flags, options)
+            }
+        }
+    }
+
+    private fun disableG8ReaderMode() {
+        nfcAdapter?.disableReaderMode(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Disable reader mode when app is paused
+        disableG8ReaderMode()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-enable reader mode if needed (Flutter will call startG8Reading)
     }
 
     private fun forceNFCSubsystemWakeUp(cardType: String?, responseCount: Int?) {
@@ -187,12 +281,37 @@ class MainActivity: FlutterActivity() {
     }
 
     private fun startHCE() {
-        // HCE is automatically started when the service is enabled in manifest
-        // No explicit start needed, just ensure NFC is enabled
+        // HCE is system-managed via manifest, but we ensure the cache is loaded
+        Log.d("MainActivity", "HCE enabled - response cache active")
     }
 
     private fun stopHCE() {
-        // HCE cannot be explicitly stopped, it's managed by the system
-        // The service will be deactivated when the app is not in foreground
+        // Clear the response cache so HCE service returns 6A82 for all commands
+        EMVHCEService.clearResponseCache()
+        Log.d("MainActivity", "HCE disabled - response cache cleared")
+    }
+
+    /** Keep screen + CPU awake so the Flutter engine stays alive during HCE NFC sessions. */
+    private fun acquireWakeLock() {
+        releaseWakeLock()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "pos_command_reader:HCEWakeLock"
+        ).also { it.acquire(5 * 60 * 1000L) } // max 5 minutes
+        Log.d("MainActivity", "WakeLock acquired for HCE session")
+    }
+
+    private fun releaseWakeLock() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        Log.d("MainActivity", "WakeLock released")
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
     }
 }
