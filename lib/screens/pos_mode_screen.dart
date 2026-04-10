@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:nfc_manager/nfc_manager.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pos_command_reader/services/emv_transaction_service.dart';
 
 import '../models/pos_interaction.dart';
@@ -38,6 +39,39 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
   bool _isMasterCard = false;
   bool _transactionMode = false;
+
+  // PRE-PHASE 0: Diagnostic flags
+  bool _pre0GenerateACReceived = false;
+
+  // PHASE 1: TTQ storage — extracted from each GPO command received from POS terminal
+  String? _storedTTQ;
+
+  // PHASE 2: ATC dynamic management
+  int _storedATC = 1;       // real card ATC, incremented after each GENERATE AC served
+  String? _storedPAN;       // PAN used as SharedPreferences key
+  static const _prefsName = 'emv_atc_prefs';
+  static const _atcMax = 0xFFFF;
+
+  // PHASE 3F: Amount in minor units extracted from incoming GPO PDOL
+  int _storedAmountMinor = 0;
+  static const _floorLimitMinor = 500; // 500 minor units = $5.00 / ₹5.00 / ₦5.00
+
+  // PHASE 4: Set to true when stored responses contain a real ARQC from Full Read Mode.
+  // When true, GPO is served without ODA modification (original AIP preserved).
+  bool _hasRealCryptogram = false;
+
+  // PHASE 5A: Raw real GENERATE AC response captured via Full Read Mode (Phase 4).
+  // Served directly to POS when available — valid single-use ARQC from the physical card.
+  String? _storedRealGenerateACResponse;
+
+  // PHASE 5B: IAD (tag 9F10) extracted from card's GPO response.
+  // Included in synthetic TC/ARQC for proper issuer context.
+  String? _storedIAD;
+
+  // PHASE 5C: Count of GENERATE AC commands served in current HCE session.
+  // Second call always returns TC (handles online-flow: ARQC → issuer auth → 2nd AC).
+  int _generateACCount = 0;
+
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _merchantController =
       TextEditingController(text: 'Test Merchant');
@@ -323,6 +357,20 @@ class _POSModeScreenState extends State<POSModeScreen> {
         _isRupayCard = _storedCardType == 'RUPAY';
         _isMasterCard = _storedCardType == 'MASTERCARD';
         _cardReadAmount = _storedResponses['READ_AMOUNT'];
+        // PHASE 4: Check if a real cryptogram from Full Read Mode is available
+        _hasRealCryptogram = _storedResponses['HAS_REAL_CRYPTOGRAM'] == 'true';
+        if (_hasRealCryptogram) {
+          debugPrint('🔑 PHASE 4: Real cryptogram available — GPO will be served unmodified');
+        }
+
+        // PHASE 5A: Load real GENERATE AC response for priority serving
+        _storedRealGenerateACResponse = _storedResponses['GENERATE_AC_ARQC'];
+        if (_storedRealGenerateACResponse != null) {
+          debugPrint('🔑 PHASE 5A: Real ARQC loaded (${_storedRealGenerateACResponse!.length ~/ 2} bytes) — will be served to POS');
+        }
+
+        // PHASE 5C: Reset GENERATE AC counter on data load
+        _generateACCount = 0;
 
         // Check if this is $50 focused data
         final focusedAmount = fixedData['focusedAmount'] as String?;
@@ -358,6 +406,30 @@ class _POSModeScreenState extends State<POSModeScreen> {
     if (_storedResponses.containsKey('GPO')) {
       _responseCache['GPO_PATTERN'] = _storedResponses['GPO']!;
       _responseCache['80A8'] = _storedResponses['GPO']!;
+
+      // PHASE 5B: Extract IAD (9F10) from GPO for inclusion in GENERATE AC responses
+      final gpoHex = _storedResponses['GPO']!.toUpperCase();
+      final iadIdx = gpoHex.indexOf('9F10');
+      if (iadIdx != -1 && iadIdx + 6 <= gpoHex.length) {
+        final iadLenHex = gpoHex.substring(iadIdx + 4, iadIdx + 6);
+        final iadLen = int.tryParse(iadLenHex, radix: 16) ?? 0;
+        if (iadLen > 0 && iadIdx + 6 + iadLen * 2 <= gpoHex.length) {
+          _storedIAD = gpoHex.substring(iadIdx + 6, iadIdx + 6 + iadLen * 2);
+          debugPrint('📋 PHASE 5B: IAD (9F10) extracted from GPO: $_storedIAD');
+        }
+      } else {
+        debugPrint('⚠️ PHASE 5B: IAD (9F10) not found in GPO — GENERATE AC will omit 9F10');
+      }
+
+      // PHASE 2: Extract ATC from GPO response (async, runs in background)
+      _initATCFromGPOResponse(_storedResponses['GPO']!).then((_) {
+        // Refresh synthetic AC entries with the correct ATC after it's loaded
+        _responseCache['80AE']     = _buildTCResponse();
+        _responseCache['80AE5000'] = _buildTCResponse();
+        _responseCache['80AE1000'] = _buildARQCResponse();
+        _responseCache['80AE9000'] = _buildTCResponse();
+        debugPrint('📋 PHASE 2+5B: GENERATE AC cache refreshed with ATC=$_storedATC, IAD=${_storedIAD ?? "none"}');
+      });
     }
 
     // COMPREHENSIVE: All possible VISA READ RECORD commands
@@ -477,7 +549,9 @@ class _POSModeScreenState extends State<POSModeScreen> {
 
     comprehensiveReadRecords.forEach((storageKey, command) {
       if (_storedResponses.containsKey(storageKey)) {
-        _responseCache[command] = _storedResponses[storageKey]!;
+        // PHASE 5.1: Fix AUC (9F07) international contactless bit before caching.
+        final sanitized = _enableInternationalContactless(_storedResponses[storageKey]!);
+        _responseCache[command] = sanitized;
         cachedCount++;
 
         final responseLength = _storedResponses[storageKey]!.length ~/ 2;
@@ -502,6 +576,23 @@ class _POSModeScreenState extends State<POSModeScreen> {
       debugPrint('  SFI $sfi: $count records cached');
     });
     debugPrint('Critical commands: $criticalCount');
+
+    // PRE-PHASE 0 / PHASE 2: Pre-populate GENERATE AC synthetic responses (ATC filled in async after GPO)
+    // Initial values use _storedATC=1; they are refreshed after _initATCFromGPOResponse completes.
+    _responseCache['80AE']     = _buildTCResponse();
+    _responseCache['80AE5000'] = _buildTCResponse();
+    _responseCache['80AE1000'] = _buildARQCResponse();
+    _responseCache['80AE9000'] = _buildTCResponse();
+    debugPrint('✅ PHASE 2: GENERATE AC synthetic responses pre-populated (ATC=$_storedATC, will update after GPO parse)');
+    debugPrint('   80AE     → TC (offline approved)');
+    debugPrint('   80AE5000 → TC (offline approved)');
+    debugPrint('   80AE1000 → ARQC format (synthetic)');
+    debugPrint('   80AE9000 → TC (offline approved)');
+
+    // PRE-PHASE 0 / PHASE 1: Reset session flags and TTQ for new card
+    _pre0GenerateACReceived = false;
+    _storedTTQ = null;       // PHASE 1: discard any TTQ from previous HCE session
+    _generateACCount = 0;    // PHASE 5C: reset AC counter for new session
   }
 
   void _logDebug(String message) {
@@ -1595,29 +1686,56 @@ class _POSModeScreenState extends State<POSModeScreen> {
       }
     }
 
-    // VISA GENERATE_AC handling
-    if (!_isMasterCard && !_isRupayCard && normalizedCommand.startsWith('80AE')) {
-      debugPrint('🔐 VISA GENERATE AC detected');
-      final visaACResponse = _handleVisaGenerateAC(normalizedCommand);
-      _sendResponseUltraFast(visaACResponse);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _updateUIAsync(
-            commandHex, visaACResponse, '✅ VISA GENERATE AC', true, startTime);
-      });
-      return;
-    }
-
-    // Existing logic for other card types (unchanged)
-    if (_isMasterCard && normalizedCommand.startsWith('80AE')) {
-      final generateACResponse = _handleGenerateACPattern(normalizedCommand);
-      if (generateACResponse != null) {
-        _sendResponseUltraFast(generateACResponse);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _updateUIAsync(commandHex, generateACResponse,
-              '✅ MasterCard GENERATE AC (Pattern Match)', true, startTime);
-        });
+    // UNIVERSAL GENERATE AC handler — covers ALL card types (Phase 3G + Pre-Phase 0)
+    if (normalizedCommand.startsWith('80AE')) {
+      // PHASE 2: ATC exhaustion guard
+      if (_storedATC >= _atcMax) {
+        debugPrint('❌ PHASE 2: ATC exhausted (0xFFFF) — re-read physical card required');
+        _sendResponseUltraFast('6A82');
         return;
       }
+
+      // PRE-PHASE 0: Scenario A confirmed
+      if (!_pre0GenerateACReceived) {
+        _pre0GenerateACReceived = true;
+        debugPrint('');
+        debugPrint('╔══════════════════════════════════════════════════╗');
+        debugPrint('║  PRE-PHASE-0: ✅ SCENARIO A CONFIRMED  (Dart)   ║');
+        debugPrint('║  80AE GENERATE AC received from POS terminal    ║');
+        debugPrint('╚══════════════════════════════════════════════════╝');
+        debugPrint('');
+      }
+
+      debugPrint('📋 PHASE 2: Serving GENERATE AC with ATC=$_storedATC (TTQ=$_storedTTQ)');
+      final String acResponse;
+      if (_storedCardType == 'VISA') {
+        acResponse = _handleVisaGenerateAC(normalizedCommand);
+        debugPrint('✅ VISA GENERATE AC served');
+      } else if (_isRupayCard) {
+        // RuPay domestic does not use GENERATE AC
+        debugPrint('ℹ️ RuPay: GENERATE AC not expected — returning 6A82');
+        _sendResponseUltraFast('6A82');
+        return;
+      } else {
+        // MasterCard, Verve, Amex, JCB, Maestro, Discover, unknown
+        acResponse = _handleGenerateACPattern(normalizedCommand);
+        debugPrint('✅ Universal GENERATE AC served for: $_storedCardType');
+      }
+
+      // PHASE 2: Increment ATC after serving GENERATE AC (prevents replay)
+      _storedATC = (_storedATC + 1).clamp(1, _atcMax);
+      final pan = _storedPAN;
+      if (pan != null) {
+        _saveATCToPrefs(pan, _storedATC); // fire-and-forget async save
+      }
+      debugPrint('📋 PHASE 2: ATC incremented → now $_storedATC (saved to prefs)');
+
+      _sendResponseUltraFast(acResponse);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _updateUIAsync(commandHex, acResponse,
+            '✅ GENERATE AC ($_storedCardType)', true, startTime);
+      });
+      return;
     }
 
     // Handle AID commands with filtering (only if not cached)
@@ -1747,16 +1865,398 @@ class _POSModeScreenState extends State<POSModeScreen> {
     }
   }
 
-  /// Build a proper TC (offline approved) GENERATE AC response.
-  /// Format: 77 14 9F2701 40 9F3602 0001 9F2608 0000000000000001 9000
+  /// Build a TC (offline approved) GENERATE AC response.
+  /// PHASE 5B: Includes IAD (9F10) from real card if available.
   String _buildTCResponse() {
-    // CID=0x40 = TC (Transaction Certificate = offline approved)
-    // ATC=0x0001, AC=fake 8-byte cryptogram
-    return '77149F2701409F360200019F260800000000000000019000';
+    final atcHex = _storedATC.toRadixString(16).toUpperCase().padLeft(4, '0');
+    return _buildACResponse(cid: '40', atcHex: atcHex);
   }
 
-  /// Handle VISA GENERATE_AC: try cache first, then return TC offline approve.
+  /// Build an ARQC (online authorization request) GENERATE AC response.
+  /// PHASE 5B: Includes IAD (9F10) from real card if available.
+  String _buildARQCResponse() {
+    final atcHex = _storedATC.toRadixString(16).toUpperCase().padLeft(4, '0');
+    return _buildACResponse(cid: '80', atcHex: atcHex);
+  }
+
+  /// PHASE 5B: Shared AC response builder — always includes 9F27, 9F36, 9F26.
+  /// Appends 9F10 (IAD) when _storedIAD is available for proper issuer context.
+  String _buildACResponse({required String cid, required String atcHex}) {
+    const ac = '0000000000000001';
+    final base = '9F2701${cid}9F3602${atcHex}9F2608$ac';
+    final iad = _storedIAD;
+    final body = iad != null
+        ? '$base${_buildIadTlv(iad)}'
+        : base;
+    final outerLen = (body.length ~/ 2).toRadixString(16).toUpperCase().padLeft(2, '0');
+    return '77$outerLen${body}9000';
+  }
+
+  /// Build the 9F10 TLV for an IAD hex value.
+  String _buildIadTlv(String iadHex) {
+    final lenHex = (iadHex.length ~/ 2).toRadixString(16).toUpperCase().padLeft(2, '0');
+    return '9F10$lenHex$iadHex';
+  }
+
+  /// PHASE 5.1: Set international contactless bit (0x40) in AUC (tag 9F07) byte 2.
+  ///
+  /// Cards issued in one country (e.g. India 0356) may have AUC byte2=0x80 (domestic
+  /// contactless only). When the POS terminal country differs from the card country,
+  /// the terminal performs an international-use AUC check. Without bit 0x40, the check
+  /// fails → terminal aborts contactless without sending GENERATE AC (Scenario B).
+  String _enableInternationalContactless(String recordHex) {
+    final upper = recordHex.toUpperCase();
+    final aucRegex = RegExp(r'9F0702([0-9A-F]{2})([0-9A-F]{2})');
+    return upper.replaceAllMapped(aucRegex, (m) {
+      final byte1 = m.group(1)!;
+      final byte2 = int.parse(m.group(2)!, radix: 16);
+      if ((byte2 & 0x40) != 0) return m.group(0)!; // already set
+      final newByte2 = (byte2 | 0x40).toRadixString(16).toUpperCase().padLeft(2, '0');
+      debugPrint('🔧 READ_RECORD: AUC (9F07) byte2 ${m.group(2)} → $newByte2 (international contactless enabled)');
+      return '9F0702$byte1$newByte2';
+    });
+  }
+
+  // ── PHASE 1: TTQ helpers ──────────────────────────────────────────────────
+
+  /// Extract TTQ (tag 9F66) from a GPO command.
+  /// GPO format: 80 A8 00 00 [Lc] 83 [len] [PDOL data...]
+  /// TTQ is the first 4 bytes of PDOL data (offset 14 hex chars).
+  String? _extractTTQFromGPO(String gpoCommand) {
+    if (gpoCommand.length < 22) return null;
+    try {
+      final ttq = gpoCommand.substring(14, 22).toUpperCase();
+      debugPrint('📋 PHASE 1: TTQ extracted from GPO: $ttq');
+      return ttq;
+    } catch (e) {
+      debugPrint('⚠️ PHASE 1: Failed to extract TTQ: $e');
+      return null;
+    }
+  }
+
+  /// Returns true when TTQ byte 2 bit 8 (0x80) = online cryptogram required.
+  bool _isTTQOnlineRequired(String? ttq) {
+    if (ttq == null || ttq.length < 4) return false;
+    try {
+      final byte2 = int.parse(ttq.substring(2, 4), radix: 16);
+      final onlineRequired = (byte2 & 0x80) != 0;
+      debugPrint(
+          '📋 PHASE 1: TTQ byte2=0x${ttq.substring(2, 4)}, online_required=$onlineRequired');
+      return onlineRequired;
+    } catch (e) {
+      debugPrint('⚠️ PHASE 1: Failed to parse TTQ byte2: $e');
+      return false;
+    }
+  }
+
+  /// PHASE 1 + PHASE 3F: Select TC or ARQC based on floor limit and TTQ.
+  String _buildTTQAwareACResponse() {
+    // PHASE 3F: Below floor limit → always TC regardless of terminal TTQ
+    if (_storedAmountMinor > 0 && _storedAmountMinor < _floorLimitMinor) {
+      debugPrint('💰 PHASE 3F: Amount=$_storedAmountMinor < floor=$_floorLimitMinor → TC (offline approve)');
+      return _buildTCResponse();
+    }
+    if (_isTTQOnlineRequired(_storedTTQ)) {
+      debugPrint('📋 PHASE 1: TTQ demands online → returning ARQC (amount=$_storedAmountMinor)');
+      return _buildARQCResponse();
+    } else {
+      debugPrint('📋 PHASE 1: TTQ allows offline → returning TC (amount=$_storedAmountMinor)');
+      return _buildTCResponse();
+    }
+  }
+
+  // ── END PHASE 1 helpers ───────────────────────────────────────────────────
+
+  // ── PHASE 2: ATC helpers ──────────────────────────────────────────────────
+
+  /// Generic TLV parser — finds tag in hex string and returns its value bytes as hex.
+  String? _extractTagFromHex(String hex, String tag) {
+    final upper = hex.toUpperCase();
+    final tagUpper = tag.toUpperCase();
+    final tagIdx = upper.indexOf(tagUpper);
+    if (tagIdx == -1) return null;
+    final lenStart = tagIdx + tagUpper.length;
+    if (lenStart + 2 > upper.length) return null;
+    final firstLen = int.tryParse(upper.substring(lenStart, lenStart + 2), radix: 16);
+    if (firstLen == null) return null;
+    int lenFieldHexLen;
+    int valueLen;
+    if (firstLen == 0x81) {
+      if (lenStart + 4 > upper.length) return null;
+      lenFieldHexLen = 4;
+      valueLen = int.tryParse(upper.substring(lenStart + 2, lenStart + 4), radix: 16) ?? 0;
+    } else if (firstLen == 0x82) {
+      if (lenStart + 6 > upper.length) return null;
+      lenFieldHexLen = 6;
+      valueLen = int.tryParse(upper.substring(lenStart + 2, lenStart + 6), radix: 16) ?? 0;
+    } else {
+      lenFieldHexLen = 2;
+      valueLen = firstLen;
+    }
+    final valueStart = lenStart + lenFieldHexLen;
+    final valueEnd = valueStart + valueLen * 2;
+    if (valueEnd > upper.length) return null;
+    return upper.substring(valueStart, valueEnd);
+  }
+
+  /// Extract PAN from Track 2 Equivalent Data (tag 57).
+  /// Format: PAN D expiry service_code ...  — PAN is before the 'D' separator.
+  String? _extractPANFromTrack2(String track2Hex) {
+    final upper = track2Hex.toUpperCase();
+    final sepIdx = upper.indexOf('D');
+    if (sepIdx < 8) return null;
+    return upper.substring(0, sepIdx);
+  }
+
+  Future<int> _loadATCFromPrefs(String pan) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getInt('atc_$pan') ?? 1;
+    } catch (e) {
+      debugPrint('⚠️ PHASE 2: Failed to load ATC from prefs: $e');
+      return 1;
+    }
+  }
+
+  Future<void> _saveATCToPrefs(String pan, int atc) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('atc_$pan', atc);
+    } catch (e) {
+      debugPrint('⚠️ PHASE 2: Failed to save ATC to prefs: $e');
+    }
+  }
+
+  /// Extract ATC from GPO response, load from prefs, and set _storedATC.
+  Future<void> _initATCFromGPOResponse(String gpoHex) async {
+    final atcHex = _extractTagFromHex(gpoHex, '9F36');
+    if (atcHex == null) {
+      debugPrint('⚠️ PHASE 2: 9F36 (ATC) not found in GPO — keeping _storedATC=$_storedATC');
+      return;
+    }
+    final cardATC = int.tryParse(atcHex, radix: 16) ?? 1;
+
+    // Extract PAN from Track 2 in GPO
+    final track2 = _extractTagFromHex(gpoHex, '57');
+    final pan = track2 != null ? _extractPANFromTrack2(track2) : null;
+    _storedPAN = pan;
+
+    final persistedATC = pan != null ? await _loadATCFromPrefs(pan) : 1;
+    _storedATC = cardATC > persistedATC ? cardATC : persistedATC;
+    debugPrint(
+        '📋 PHASE 2: Card ATC=$cardATC, persisted ATC=$persistedATC → using ATC=$_storedATC (PAN=${pan?.substring(0, pan.length > 8 ? 8 : pan.length)}...)');
+  }
+
+  // ── END PHASE 2 helpers ───────────────────────────────────────────────────
+
+  // ── PHASE 3A: GPO offline-approval modifier ───────────────────────────────
+
+  /// Strip 9F4B (SDAD) and clear ODA bits from a cached GPO response so the
+  /// POS skips failed fDDA verification and proceeds directly to GENERATE AC.
+  ///
+  /// Same logic as Kotlin modifyGpoForOfflineApproval():
+  ///   1. Remove 9F4B (SDAD is bound to G8 reader's UN, not POS's UN)
+  ///   2. Clear only SDA/DDA/CDA from AIP byte1; preserve CVM bit and byte2
+  ///   3. Zero 9F26 (original AC is unverifiable with new UN)
+  ///   4. Recompute outer template (77 or 80) length
+  ///
+  /// NOTE: 9F6E is NOT modified. For VISA qVSDC, 9F6E byte0 bit 0x20 = CDCVM
+  /// performed indicator. Clearing it signals "no device CVM" to a POS that
+  /// has TTQ CVM-required (0x40), causing it to drop the NFC field.
+  String _modifyGpoForOfflineApproval(String gpoHex) {
+    // PHASE 4: When a real cryptogram from Full Read Mode is available, serve the
+    // original GPO without modification. The real ARQC satisfies DDA/fDDA requirements.
+    if (_hasRealCryptogram) {
+      debugPrint('🔑 PHASE 4: Real cryptogram active — serving original GPO (no ODA modification)');
+      return gpoHex;
+    }
+
+    var hex = gpoHex.toUpperCase();
+
+    // Step 1: Remove 9F4B (SDAD — fDDA signature bound to original UN)
+    hex = _removeTlvFromHex(hex, '9F4B');
+
+    // Step 2: Clear only ODA bits from AIP byte1; preserve CVM(0x20), TermRisk(0x10),
+    //   IssuerAuth(0x08). Mask 0x3D = ~(SDA|DDA|CDA) = ~0xC2.
+    //   byte2: mask 0xDF clears fDDA bit (0x20) — POS expects 9F4B when fDDA is declared, but 9F4B was removed.
+    final aipRegex = RegExp(r'8202([0-9A-F]{2})([0-9A-F]{2})');
+    hex = hex.replaceAllMapped(aipRegex, (m) {
+      final byte1 = int.parse(m.group(1)!, radix: 16);
+      final byte2 = int.parse(m.group(2)!, radix: 16);
+      // Keep CVM(0x20)+TermRisk(0x10)+IssuerAuth(0x08); clear SDA(0x80)+DDA(0x40)+CDA(0x02)
+      final newByte1 = byte1 & 0x3D;
+      final newByte2 = byte2 & 0xDF; // clear fDDA bit (0x20); POS expects 9F4B when fDDA set — we removed 9F4B
+      final b1 = newByte1.toRadixString(16).toUpperCase().padLeft(2, '0');
+      final b2 = newByte2.toRadixString(16).toUpperCase().padLeft(2, '0');
+      debugPrint('🔧 GPO: AIP ${m.group(0)} → 8202$b1$b2 (SDA/DDA/CDA+fDDA cleared, CVM preserved)');
+      return '8202$b1$b2';
+    });
+
+    // Step 3: DO NOT zero 9F26.
+    //   For qVSDC contactless, the POS forwards 9F26 from GPO to the issuer for online
+    //   verification — it does not check it locally.  Zeroing triggers a non-zero sanity
+    //   check on some terminals, causing field drop before GENERATE AC.  Keep real ARQC.
+
+    // Step 3.1: PHASE 6A — Set CDCVM Performed bit (0x02) in CTQ (9F6C byte 0).
+    //   Real card CTQ = 0x38 has Online PIN Required (0x08) but NOT CDCVM Performed (0x02).
+    //   9F6E already declares CDCVM was done. Setting 9F6C bit 0x02 makes both consistent.
+    hex = _setBitInTlvByte(hex, '9F6C', byteIndex: 0, bitMask: 0x02);
+
+    // Step 4: Recompute outer template length (77 or 80)
+    hex = _updateTemplateLength(hex);
+
+    debugPrint('🔧 GPO modified: ${hex.substring(0, hex.length > 80 ? 80 : hex.length)}...');
+    return hex;
+  }
+
+  /// Remove a TLV with the given tag from a hex-encoded TLV stream.
+  String _removeTlvFromHex(String hex, String tag) {
+    final upper = hex.toUpperCase();
+    final tagUpper = tag.toUpperCase();
+    final tagIdx = upper.indexOf(tagUpper);
+    if (tagIdx == -1) return hex;
+
+    final lenStart = tagIdx + tagUpper.length;
+    if (lenStart + 2 > upper.length) return hex;
+
+    final firstLen = int.parse(upper.substring(lenStart, lenStart + 2), radix: 16);
+    int lenFieldHexLen;
+    int valueLen;
+    if (firstLen == 0x81) {
+      if (lenStart + 4 > upper.length) return hex;
+      lenFieldHexLen = 4;
+      valueLen = int.parse(upper.substring(lenStart + 2, lenStart + 4), radix: 16);
+    } else if (firstLen == 0x82) {
+      if (lenStart + 6 > upper.length) return hex;
+      lenFieldHexLen = 6;
+      valueLen = int.parse(upper.substring(lenStart + 2, lenStart + 6), radix: 16);
+    } else {
+      lenFieldHexLen = 2;
+      valueLen = firstLen;
+    }
+
+    final endIdx = lenStart + lenFieldHexLen + valueLen * 2;
+    if (endIdx > upper.length) return hex;
+
+    debugPrint('🔧 GPO: removed tag $tag (${upper.substring(tagIdx, (tagIdx + 64).clamp(tagIdx, endIdx))}...)');
+    return upper.substring(0, tagIdx) + upper.substring(endIdx);
+  }
+
+  /// Zero-out the value bytes of a fixed-length TLV.
+  String _zeroOutTlvValue(String hex, String tag, int valueLen) {
+    final lenHex = valueLen.toRadixString(16).toUpperCase().padLeft(2, '0');
+    final pattern = RegExp('(${tag.toUpperCase()}$lenHex)([0-9A-F]{${valueLen * 2}})');
+    return hex.replaceAllMapped(pattern, (m) {
+      debugPrint('🔧 GPO: $tag zeroed (was ${m.group(2)!.substring(0, 16)}...)');
+      return '${m.group(1)}${'00' * valueLen}';
+    });
+  }
+
+  /// Clear specific bits in a single byte of a TLV value.
+  String _clearBitInTlvByte(String hex, String tag, {required int byteIndex, required int bitMask}) {
+    final upper = hex.toUpperCase();
+    final tagUpper = tag.toUpperCase();
+    final tagIdx = upper.indexOf(tagUpper);
+    if (tagIdx == -1) return hex;
+
+    final lenStart = tagIdx + tagUpper.length;
+    if (lenStart + 2 > upper.length) return hex;
+    final valueLen = int.parse(upper.substring(lenStart, lenStart + 2), radix: 16);
+    final valueStart = lenStart + 2;
+    if (valueStart + valueLen * 2 > upper.length) return hex;
+    if (byteIndex >= valueLen) return hex;
+
+    final byteOffset = valueStart + byteIndex * 2;
+    final b = int.parse(upper.substring(byteOffset, byteOffset + 2), radix: 16);
+    final newB = (b & ~bitMask) & 0xFF;
+    if (newB == b) return hex;
+
+    final newBHex = newB.toRadixString(16).toUpperCase().padLeft(2, '0');
+    debugPrint('🔧 GPO: $tag byte[$byteIndex] 0x${b.toRadixString(16).toUpperCase()} → 0x${newBHex} (bit 0x${bitMask.toRadixString(16).toUpperCase()} cleared)');
+    return upper.substring(0, byteOffset) + newBHex + upper.substring(byteOffset + 2);
+  }
+
+  /// Set specific bits in a single byte of a TLV value.
+  /// Mirror of _clearBitInTlvByte — ORs the bitMask into the target byte.
+  String _setBitInTlvByte(String hex, String tag, {required int byteIndex, required int bitMask}) {
+    final upper = hex.toUpperCase();
+    final tagUpper = tag.toUpperCase();
+    final tagIdx = upper.indexOf(tagUpper);
+    if (tagIdx == -1) return hex;
+
+    final lenStart = tagIdx + tagUpper.length;
+    if (lenStart + 2 > upper.length) return hex;
+    final valueLen = int.parse(upper.substring(lenStart, lenStart + 2), radix: 16);
+    final valueStart = lenStart + 2;
+    if (valueStart + valueLen * 2 > upper.length) return hex;
+    if (byteIndex >= valueLen) return hex;
+
+    final byteOffset = valueStart + byteIndex * 2;
+    final b = int.parse(upper.substring(byteOffset, byteOffset + 2), radix: 16);
+    final newB = (b | bitMask) & 0xFF;
+    if (newB == b) return hex; // bit already set
+
+    final newBHex = newB.toRadixString(16).toUpperCase().padLeft(2, '0');
+    debugPrint('🔧 GPO: $tag byte[$byteIndex] 0x${b.toRadixString(16).toUpperCase()} → 0x$newBHex (CDCVM bit set)');
+    return upper.substring(0, byteOffset) + newBHex + upper.substring(byteOffset + 2);
+  }
+
+  /// Recompute the length byte of the outermost 77 or 80 template after TLV removals.
+  String _updateTemplateLength(String hex) {
+    final upper = hex.toUpperCase();
+    // Templates start with 77 or 80 followed by 1-byte length
+    if (!upper.startsWith('77') && !upper.startsWith('80')) return hex;
+
+    final lenStart = 2;
+    if (upper.length < lenStart + 2) return hex;
+
+    final firstLen = int.parse(upper.substring(lenStart, lenStart + 2), radix: 16);
+    int headerLen;
+    if (firstLen == 0x81) {
+      headerLen = 2 + 4; // tag(2) + 0x81(2) + len(2)
+    } else if (firstLen == 0x82) {
+      headerLen = 2 + 6; // tag(2) + 0x82(2) + len(4)
+    } else {
+      headerLen = 2 + 2; // tag(2) + len(2)
+    }
+
+    final valueHex = upper.substring(headerLen);
+    // Strip trailing status word (4 hex chars = 2 bytes) from value length
+    final swHex = upper.substring(upper.length - 4);
+    final bodyHex = valueHex.substring(0, valueHex.length - 4);
+    final newLen = bodyHex.length ~/ 2;
+    final newLenHex = newLen.toRadixString(16).toUpperCase().padLeft(2, '0');
+
+    final template = upper.substring(0, 2);
+    return '$template$newLenHex$bodyHex$swHex';
+  }
+
+  // ── END PHASE 3A helpers ──────────────────────────────────────────────────
+
+  /// Handle VISA GENERATE_AC.
+  /// PHASE 5A: Serve real ARQC from Phase 4 Full Read Mode when available.
+  /// PHASE 5C: Force TC on second GENERATE AC in session (online-flow completion).
   String _handleVisaGenerateAC(String command) {
+    // PHASE 5C: Track count — second call always returns TC
+    _generateACCount++;
+    debugPrint('🔑 PHASE 5C: GENERATE AC #$_generateACCount in this session');
+
+    // PHASE 5A: Real cryptogram path — serve actual card ARQC from Full Read Mode
+    if (_hasRealCryptogram) {
+      final realAC = _storedRealGenerateACResponse;
+      if (realAC != null) {
+        debugPrint('🔑 PHASE 5A: Serving real ARQC from Phase 4 Full Read Mode');
+        return realAC;
+      }
+      debugPrint('⚠️ PHASE 5A: hasRealCryptogram=true but storedRealGenerateACResponse=null — falling through');
+    }
+
+    // PHASE 5C: Second GENERATE AC → force TC (POS got ARQC, went online, now wants TC)
+    if (_generateACCount >= 2) {
+      debugPrint('🔄 PHASE 5C: 2nd GENERATE AC → forcing TC (online-flow completion)');
+      return _buildTCResponse();
+    }
+
     // Try exact command match
     final exact = _responseCache[command];
     if (exact != null) {
@@ -1770,21 +2270,19 @@ class _POSModeScreenState extends State<POSModeScreen> {
       debugPrint('✅ VISA GENERATE AC: pattern cache hit ($pattern)');
       return patternResp;
     }
-    // Try generic stored responses
-    final generic = _responseCache['80AE'] ??
-        _storedResponses['GENERATE_AC_TC'] ??
-        _storedResponses['GENERATE_AC_ARQC'];
+    // Try generic cache
+    final generic = _responseCache['80AE'];
     if (generic != null) {
       debugPrint('✅ VISA GENERATE AC: generic cache hit');
       return generic;
     }
-    // Fallback: generate TC (offline approve) to prevent online decline
-    debugPrint('ℹ️ VISA GENERATE AC: no cache, returning TC offline approve');
-    return _buildTCResponse();
+    // PHASE 1 + 3F: TTQ-aware fallback — TC below floor, ARQC above floor if online required
+    debugPrint('ℹ️ VISA GENERATE AC: no cache, using TTQ-aware fallback (TTQ=$_storedTTQ, amount=$_storedAmountMinor)');
+    return _buildTTQAwareACResponse();
   }
 
-// ENHANCED: Handle GENERATE AC with pattern matching
-  String? _handleGenerateACPattern(String command) {
+// ENHANCED: Handle GENERATE AC with pattern matching — never returns null (Phase 1 fix)
+  String _handleGenerateACPattern(String command) {
     print(
         '🔐 Processing GENERATE AC with pattern matching: ${command.substring(0, 16)}...');
 
@@ -1815,16 +2313,17 @@ class _POSModeScreenState extends State<POSModeScreen> {
       'GENERATE_AC_FALLBACK'
     ];
     for (final key in generateACKeys) {
-      if (_storedResponses.containsKey(key)) {
+      final stored = _storedResponses[key];
+      if (stored != null) {
         print('✅ Using stored GENERATE AC response: $key');
-        return _storedResponses[key];
+        return stored;
       }
     }
 
-    // Generate compatible response based on pattern
-    print(
-        '⚠️ Generating compatible GENERATE AC response for pattern: $pattern');
-    return _generateCompatibleACResponse(pattern);
+    // PHASE 1: TTQ-aware fallback — never return a static TC/AAC when terminal demands online
+    debugPrint(
+        '⚠️ PHASE 1: No cached GENERATE AC — using TTQ-aware fallback (TTQ=$_storedTTQ)');
+    return _buildTTQAwareACResponse();
   }
 
   bool isAIDCommand(String normalizedCommand) {
@@ -1864,22 +2363,40 @@ class _POSModeScreenState extends State<POSModeScreen> {
       print('🔄 GPO FALLBACK detected');
     }
 
+    // PHASE 1: Extract and store TTQ from every GPO command
+    final ttq = _extractTTQFromGPO(normalizedCommand);
+    if (ttq != null) {
+      _storedTTQ = ttq;
+      debugPrint(
+          '📋 PHASE 1: Stored TTQ=$ttq (online_required=${_isTTQOnlineRequired(ttq)})');
+    }
+
     // Extract and log the amount from the incoming GPO command
     _extractAndLogGPOAmount(normalizedCommand);
+
+    // PHASE 3F: Extract amount in minor units from GPO PDOL for floor limit check
+    final amountMinor = _extractAmountMinorFromGPO(normalizedCommand);
+    if (amountMinor > 0) {
+      _storedAmountMinor = amountMinor;
+      debugPrint('💰 PHASE 3F: Amount=$amountMinor minor units (floor=$_floorLimitMinor)');
+    }
 
     final cachedGpoResponse = _responseCache['80A8'] ?? _storedResponses['GPO'];
 
     if (cachedGpoResponse != null) {
+      // PHASE 3A: Strip 9F4B (SDAD) and clear ODA bits so POS skips failed fDDA
+      // verification and proceeds to GENERATE AC (same fix as Kotlin handleGPOCommand).
+      final modifiedGpo = _modifyGpoForOfflineApproval(cachedGpoResponse);
       PosFirebaseService.logEvent(
         event: 'GPO_RESPONSE',
-        message: 'GPO response sent from cache',
+        message: 'GPO response sent (9F4B stripped, ODA cleared)',
         data: {
           'commandLength': normalizedCommand.length ~/ 2,
-          'responseLength': cachedGpoResponse.length ~/ 2,
+          'responseLength': modifiedGpo.length ~/ 2,
           'detectedAmount': _detectedAmount,
         },
       );
-      return hexToBytes(cachedGpoResponse);
+      return hexToBytes(modifiedGpo);
     }
 
     PosFirebaseService.logError(
@@ -1889,6 +2406,23 @@ class _POSModeScreenState extends State<POSModeScreen> {
       detail: 'Card type: $_storedCardType',
     );
     return hexToBytes('6A82');
+  }
+
+  /// PHASE 3F: Extract transaction amount (in minor units) from GPO PDOL.
+  /// Assumes common VISA/MC PDOL layout: TTQ(4B) + Amount(6B) + ...
+  /// Returns 0 if parsing fails.
+  int _extractAmountMinorFromGPO(String gpoCommand) {
+    try {
+      // Header: 80A80000[Lc]83[len] = 7 bytes = 14 hex chars
+      if (gpoCommand.length < 28) return 0;
+      const pdolStart = 14;
+      const amountStart = pdolStart + 8; // skip TTQ (4 bytes = 8 hex)
+      if (gpoCommand.length < amountStart + 12) return 0;
+      final amountHex = gpoCommand.substring(amountStart, amountStart + 12);
+      return int.tryParse(amountHex) ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// Extract amount from incoming GPO PDOL data and log it.
@@ -1980,18 +2514,25 @@ class _POSModeScreenState extends State<POSModeScreen> {
   }
 
   bool _isCardSpecificAIDCommand(String normalizedCommand) {
+    if (!normalizedCommand.startsWith('00A40400')) return false;
+
+    // PHASE 3E: Reject UnionPay (QPBOC) regardless of card type — fast rejection
+    // prevents terminal hang when POS probes UnionPay AID before Visa/MC.
+    if (normalizedCommand.contains('A000000333')) {
+      debugPrint('⚠️ PHASE 3E: UnionPay AID rejected — QPBOC out of scope');
+      return false;
+    }
+
     if (_isRupayCard) {
-      // RuPay AID patterns (unchanged)
-      return normalizedCommand.startsWith('00A40400') &&
-          normalizedCommand.contains('A000000524');
+      return normalizedCommand.contains('A000000524');
     } else if (_isMasterCard) {
-      // MasterCard AID patterns - FIXED
-      return normalizedCommand.startsWith('00A40400') &&
-          normalizedCommand.contains('A000000004');
+      return normalizedCommand.contains('A000000004');
+    } else if (_storedCardType == 'VERVE') {
+      // PHASE 3D: Verve — Nigerian local network (AID A0000003710001)
+      return normalizedCommand.contains('A000000371');
     } else {
-      // Visa AID pattern (unchanged)
-      return normalizedCommand.startsWith('00A40400') &&
-          normalizedCommand.contains('A00000000310');
+      // Visa AID pattern (default)
+      return normalizedCommand.contains('A00000000310');
     }
   }
 
@@ -2044,6 +2585,32 @@ class _POSModeScreenState extends State<POSModeScreen> {
     print('❌ Last Command: $lastCmd');
     print('❌ Total Processed: $totalProcessed');
     print('❌ Flow: PPSE=$ppseResponded, AID=$aidResponded, GPO=$gpoResponded');
+
+    // PRE-PHASE 0: Session summary
+    if (totalProcessed > 0) {
+      if (_pre0GenerateACReceived) {
+        debugPrint('');
+        debugPrint('╔══════════════════════════════════════════════════╗');
+        debugPrint('║  PRE-PHASE-0: SESSION SUMMARY — SCENARIO A      ║');
+        debugPrint('║  GENERATE AC (80AE) was received this session   ║');
+        debugPrint('║  HCE-side fix is working correctly              ║');
+        debugPrint('╚══════════════════════════════════════════════════╝');
+        debugPrint('');
+      } else {
+        debugPrint('');
+        debugPrint('╔══════════════════════════════════════════════════╗');
+        debugPrint('║  PRE-PHASE-0: SESSION SUMMARY — SCENARIO B ⚠️  ║');
+        debugPrint('║  GENERATE AC (80AE) was NEVER received          ║');
+        debugPrint('║  Last command was: $lastCmd');
+        debugPrint('║  Action needed: Compare GPO response with old   ║');
+        debugPrint('║  working version (pos_command_reader_2)         ║');
+        debugPrint('╚══════════════════════════════════════════════════╝');
+        debugPrint('');
+      }
+    }
+    _pre0GenerateACReceived = false;
+    _storedTTQ = null;       // PHASE 1: reset TTQ for next session
+    _generateACCount = 0;    // PHASE 5C: reset AC counter for next session
 
     // Log disconnect to Firebase with last APDU info and flow state
     PosFirebaseService.logDisconnect(

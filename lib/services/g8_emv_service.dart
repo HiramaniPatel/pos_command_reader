@@ -434,6 +434,34 @@ class G8EMVService {
     }
   }
 
+  // ── PHASE 4: Full Read Mode ────────────────────────────────────────────────
+
+  /// Enable Full Read Mode — the next G8 card read will also send GENERATE AC
+  /// to the physical card, capturing a real ARQC (single-use cryptogram).
+  ///
+  /// ⚠️ WARNING: This initiates a real payment authorization on the card.
+  /// Each enable+tap consumes exactly one ATC counter value on the card.
+  static Future<void> enableFullReadMode() async {
+    try {
+      await _channel.invokeMethod('enableFullReadMode');
+      debugPrint('✅ PHASE 4: Full Read Mode enabled');
+    } catch (e) {
+      debugPrint('⚠️ PHASE 4: Failed to enable Full Read Mode: $e');
+    }
+  }
+
+  /// Disable Full Read Mode — return to standard read-only mode.
+  static Future<void> disableFullReadMode() async {
+    try {
+      await _channel.invokeMethod('disableFullReadMode');
+      debugPrint('✅ PHASE 4: Full Read Mode disabled');
+    } catch (e) {
+      debugPrint('⚠️ PHASE 4: Failed to disable Full Read Mode: $e');
+    }
+  }
+
+  // ── END PHASE 4 ────────────────────────────────────────────────────────────
+
   /// Process G8 read result and convert to standard EMV data format
   static Map<String, String> processG8Result(Map<String, dynamic> g8Data) {
     final responses = <String, String>{};

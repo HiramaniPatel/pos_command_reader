@@ -33,6 +33,9 @@ class _G8EMVReaderScreenState extends State<G8EMVReaderScreen> {
   Map<String, dynamic>? _lastReadData;
   Map<String, dynamic>? _validationResult;
 
+  // PHASE 4: Full Read Mode toggle — when ON, GENERATE AC is sent to physical card
+  bool _isFullReadMode = false;
+
   // Transaction amount for GPO/PDOL
   final TextEditingController _amountController =
       TextEditingController(text: '100.00');
@@ -137,6 +140,46 @@ class _G8EMVReaderScreenState extends State<G8EMVReaderScreen> {
     }
   }
 
+  /// PHASE 4: Toggle Full Read Mode with a warning dialog on enable.
+  Future<void> _toggleFullReadMode(bool enable) async {
+    if (enable) {
+      // Show confirmation dialog before enabling
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Enable Full Read Mode?'),
+          content: const Text(
+            'Full Read Mode sends a GENERATE AC command to the physical card.\n\n'
+            '⚠️  This initiates a real payment authorization on the card.\n'
+            '⚠️  Each tap consumes one ATC counter value (single-use).\n\n'
+            'Only enable this if you need a real ARQC for an online POS terminal.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Enable', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+
+    setState(() => _isFullReadMode = enable);
+    if (enable) {
+      await G8EMVService.enableFullReadMode();
+      _log('PHASE 4: Full Read Mode ENABLED — next tap will send GENERATE AC to card');
+    } else {
+      await G8EMVService.disableFullReadMode();
+      _log('PHASE 4: Full Read Mode DISABLED — standard read only');
+    }
+  }
+
   Future<void> _stopReading() async {
     await G8EMVService.stopReading();
 
@@ -199,6 +242,39 @@ class _G8EMVReaderScreenState extends State<G8EMVReaderScreen> {
       }
     }
     _log('Responses: ${responses.length} commands');
+
+    // PHASE 4: Full Read Mode result indicators
+    final hasRealCryptogram = responses['HAS_REAL_CRYPTOGRAM'] == 'true';
+    final cardDeclined = responses['REAL_CRYPTOGRAM_AAC'] == 'true';
+    if (hasRealCryptogram) {
+      _log('🔑 PHASE 4: Real ARQC captured — single-use cryptogram stored');
+      if (cardDeclined) {
+        _log('⚠️ PHASE 4: Card returned AAC — card declined this transaction');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('⚠️ Card declined (AAC) — re-read card before using POS mode'),
+              backgroundColor: Colors.orange,
+              duration: Duration(seconds: 5),
+            ),
+          );
+        }
+      } else {
+        _log('✅ PHASE 4: ARQC/TC stored — tap POS now before the next card read');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('🔑 Real ARQC captured — go to POS Mode and tap the terminal'),
+              backgroundColor: Colors.green,
+              duration: Duration(seconds: 5),
+            ),
+          );
+        }
+      }
+      // Auto-disable Full Read Mode after one successful capture
+      setState(() => _isFullReadMode = false);
+      await G8EMVService.disableFullReadMode();
+    }
 
     // Log every individual response with its hex data
     await FirebaseLogService.log(
@@ -733,6 +809,42 @@ class _G8EMVReaderScreenState extends State<G8EMVReaderScreen> {
           ),
 
           const SizedBox(height: 16),
+
+          // PHASE 4: Full Read Mode Toggle
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Container(
+              decoration: BoxDecoration(
+                color: _isFullReadMode
+                    ? Colors.orange.shade50
+                    : Colors.grey.shade100,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: _isFullReadMode ? Colors.orange : Colors.grey.shade300,
+                ),
+              ),
+              child: SwitchListTile(
+                title: const Text(
+                  'Full Read Mode (Phase 4)',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
+                subtitle: Text(
+                  _isFullReadMode
+                      ? '⚠️  GENERATE AC will be sent to card — single-use cryptogram. Card ATC will increment.'
+                      : 'Standard read only. Enable to capture real ARQC for online POS terminals.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _isFullReadMode ? Colors.orange.shade800 : Colors.grey.shade600,
+                  ),
+                ),
+                value: _isFullReadMode,
+                activeColor: Colors.orange,
+                onChanged: _isScanning
+                    ? null
+                    : (val) => _toggleFullReadMode(val),
+              ),
+            ),
+          ),
 
           // Action Buttons
           Padding(

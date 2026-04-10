@@ -27,6 +27,22 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
         private const val TAG = "G8EMVReader"
         private const val TIMEOUT_MS = 10000
 
+        // PHASE 4: Default CDOL1 DOL definition used when card does not include 8C in FCI.
+        // Encodes: Amount(6) + AmountOther(6) + TermCountry(2) + TVR(5) + CurrCode(2) +
+        //          Date(3) + TxType(1) + UN(4) + TermType(1) + CVMResults(3) = 33 bytes data.
+        private val DEFAULT_CDOL1 = byteArrayOf(
+            0x9F.toByte(), 0x02, 0x06,  // 9F02: Amount
+            0x9F.toByte(), 0x03, 0x06,  // 9F03: Amount Other
+            0x9F.toByte(), 0x1A.toByte(), 0x02,  // 9F1A: Terminal Country Code
+            0x95.toByte(), 0x05,         // 95:   TVR
+            0x5F.toByte(), 0x2A.toByte(), 0x02,  // 5F2A: Transaction Currency Code
+            0x9A.toByte(), 0x03,         // 9A:   Transaction Date
+            0x9C.toByte(), 0x01,         // 9C:   Transaction Type
+            0x9F.toByte(), 0x37.toByte(), 0x04,  // 9F37: Unpredictable Number
+            0x9F.toByte(), 0x35.toByte(), 0x01,  // 9F35: Terminal Type
+            0x9F.toByte(), 0x34.toByte(), 0x03   // 9F34: CVM Results
+        )
+
         // AID patterns for card type detection
         private val VISA_AIDS = listOf("A000000003", "A0000000031010", "A000000098", "A0000000980840")
         private val MASTERCARD_AIDS = listOf("A000000004", "A0000000041010")
@@ -69,8 +85,19 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
     private var transactionCurrencyCode: String = "0356"       // Default: INR
     // Date and unpredictable number are generated dynamically per transaction
 
+    // PHASE 4: Full Read Mode — when true, sends GENERATE AC to real card after reading records.
+    // The real ARQC is stored as GENERATE_AC_ARQC and is single-use (ATC increments on card).
+    @Volatile
+    private var fullReadMode = false
+
     fun setMethodChannel(channel: MethodChannel) {
         this.methodChannel = channel
+    }
+
+    /** PHASE 4: Enable or disable Full Read Mode. */
+    fun setFullReadMode(enabled: Boolean) {
+        fullReadMode = enabled
+        Log.d(TAG, "PHASE 4: Full Read Mode ${if (enabled) "ENABLED" else "DISABLED"}")
     }
 
     /**
@@ -264,6 +291,24 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
                 }
 
                 // ==========================================================
+                // PHASE 4: Extract CDOL1 (tag 0x8C) from AID FCI for GENERATE AC
+                // ==========================================================
+                var cdol1Bytes: ByteArray? = null
+                if (fullReadMode) {
+                    try {
+                        val fciTlv = parseTlv(selectAidResponseOk)
+                        cdol1Bytes = findTagValue(fciTlv, byteArrayOf(0x8C.toByte()))
+                        if (cdol1Bytes != null) {
+                            log("PHASE 4: CDOL1 (8C) found: ${bytesToHex(cdol1Bytes)}")
+                        } else {
+                            log("PHASE 4: CDOL1 (8C) not in FCI — will use default CDOL1")
+                        }
+                    } catch (e: Exception) {
+                        log("PHASE 4: Error extracting CDOL1: ${e.message}")
+                    }
+                }
+
+                // ==========================================================
                 // Step 4: Search for tag 0x9F38 (PDOL) in selectAid response
                 // ==========================================================
                 log("**** STEP 4: search for tag 0x9F38 ****")
@@ -366,6 +411,58 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
                     log("Dynamic card type detected: $cardType (from GPO response pattern)")
                 }
                 if (gpoResult.issuerCountryCode != null) issuerCountryCode = gpoResult.issuerCountryCode
+
+                // ==========================================================
+                // PHASE 4: Full Read Mode — send GENERATE AC to real card
+                // After all READ_RECORDs are done, request ARQC from the card.
+                // The cryptogram is single-use (card ATC increments after this).
+                // ==========================================================
+                if (fullReadMode) {
+                    log("")
+                    log("**** PHASE 4: FULL READ MODE — GENERATE AC ****")
+                    log("⚠️  WARNING: This will increment the card's ATC — single-use cryptogram")
+                    val generateACResult = sendGenerateACToCard(nfc, cdol1Bytes, logEntries)
+                    if (generateACResult != null) {
+                        val (cid, responseHex) = generateACResult
+                        val cidInt = cid.toInt() and 0xFF
+                        responses["GENERATE_AC_ARQC"] = responseHex
+                        responses["HAS_REAL_CRYPTOGRAM"] = "true"
+                        when (cidInt) {
+                            0x80 -> {
+                                log("✅ PHASE 4: Real ARQC captured (CID=0x80) — single-use cryptogram stored")
+                                notifyFlutter("onG8ReadProgress", mapOf("message" to "PHASE 4: Real ARQC captured — single-use"))
+                            }
+                            0x40 -> {
+                                log("✅ PHASE 4: Real TC captured (CID=0x40) — offline approval stored")
+                                responses["GENERATE_AC_TC"] = responseHex
+                            }
+                            0x00 -> {
+                                log("⚠️ PHASE 4: Card returned AAC (CID=0x00) — card declined this GENERATE AC")
+                                responses["REAL_CRYPTOGRAM_AAC"] = "true"
+                                notifyFlutter("onG8ReadProgress", mapOf("message" to "PHASE 4: Card declined (AAC) — re-read card"))
+                            }
+                            else -> log("⚠️ PHASE 4: Unknown CID=0x${cidInt.toString(16).uppercase()}")
+                        }
+                    } else {
+                        log("⚠️ PHASE 4: GENERATE AC failed — could not obtain real cryptogram")
+                        // PHASE 4.1: qVSDC fallback — card already generated ARQC in GPO (9F26).
+                        // For VISA qVSDC, the AC is produced during GPO itself; a separate
+                        // GENERATE AC command is not supported (returns 6A81).
+                        // Build a synthetic GENERATE AC response from the GPO's 9F26/9F36/9F10.
+                        val gpoHex = responses["GPO"]
+                        if (gpoHex != null) {
+                            val fallback = buildARQCResponseFromGPO(gpoHex)
+                            if (fallback != null) {
+                                responses["GENERATE_AC_ARQC"] = fallback
+                                responses["HAS_REAL_CRYPTOGRAM"] = "true"
+                                log("✅ PHASE 4.1: qVSDC GPO ARQC captured as real cryptogram (9F26 from GPO)")
+                                notifyFlutter("onG8ReadProgress", mapOf("message" to "PHASE 4.1: qVSDC GPO ARQC captured"))
+                            } else {
+                                log("⚠️ PHASE 4.1: GPO ARQC fallback failed — 9F26/9F36 not found in GPO")
+                            }
+                        }
+                    }
+                }
 
             } // end AID loop
 
@@ -629,6 +726,115 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
         }
 
         return CardReadResult(pan, expiryDate, detectedCardType, issuerCountryCode)
+    }
+
+    // =====================================================================
+    // PHASE 4: GENERATE AC helpers
+    // =====================================================================
+
+    /**
+     * Send GENERATE AC (80 AE 80 00) to the physical card using CDOL1 data.
+     * P1=0x80 requests an ARQC (online authorization request cryptogram).
+     *
+     * @param cdol1 CDOL1 bytes from AID FCI tag 8C, or null to use DEFAULT_CDOL1.
+     * @return Pair(CID byte, full response hex), or null on failure.
+     */
+    private fun sendGenerateACToCard(
+        nfc: IsoDep,
+        cdol1: ByteArray?,
+        logEntries: MutableList<String>
+    ): Pair<Byte, String>? {
+        fun log(msg: String) { Log.d(TAG, msg); logEntries.add(msg) }
+
+        return try {
+            // Use provided CDOL1 or fall back to default
+            val dolDefinition = cdol1?.takeIf { it.isNotEmpty() } ?: DEFAULT_CDOL1
+
+            // Fill CDOL1 values using the same DOL filler as PDOL
+            val tagAndLength = parseTagAndLength(dolDefinition)
+            val sb = StringBuilder()
+            for ((tagBytes, lengthOfTag) in tagAndLength) {
+                val defaultValue = getDolValue(tagBytes, byteArrayOf(0x00))
+                val usedValue = when {
+                    defaultValue == null -> ByteArray(lengthOfTag)
+                    defaultValue.size > lengthOfTag -> defaultValue.copyOfRange(0, lengthOfTag)
+                    defaultValue.size < lengthOfTag -> {
+                        val padded = ByteArray(lengthOfTag)
+                        System.arraycopy(defaultValue, 0, padded, 0, defaultValue.size)
+                        padded
+                    }
+                    else -> defaultValue.clone()
+                }
+                sb.append(bytesToHex(usedValue))
+                log("  CDOL1 tag ${bytesToHex(tagBytes)}: ${bytesToHex(usedValue)}")
+            }
+
+            val cdol1DataHex = sb.toString()
+            val lc = cdol1DataHex.length / 2
+            val lcHex = lc.toString(16).padStart(2, '0')
+            // CLA=80, INS=AE, P1=80 (ARQC), P2=00, Lc, data, Le=00
+            val generateACHex = "80AE8000${lcHex}${cdol1DataHex}00"
+
+            log("PHASE 4: GENERATE AC command (${lc}B data): ${generateACHex.take(48)}...")
+            val response = nfc.transceive(hexToBytes(generateACHex))
+
+            if (response == null) {
+                log("PHASE 4: No response from card — NFC timeout or field loss")
+                return null
+            }
+
+            val responseHex = bytesToHex(response)
+            log("PHASE 4: GENERATE AC response: $responseHex")
+
+            if (checkResponse(response) == null) {
+                log("PHASE 4: Card returned error SW: ${responseHex.takeLast(4)}")
+                return null
+            }
+
+            val cidHex = extractCIDFromResponse(responseHex) ?: "40"
+            val cidInt = cidHex.toIntOrNull(16) ?: 0x40
+            val cid = cidInt.toByte()
+            log("PHASE 4: CID=0x${cidHex.uppercase().padStart(2,'0')} → ${when(cidInt) { 0x80 -> "ARQC"; 0x40 -> "TC"; 0x00 -> "AAC (card declined)"; else -> "unknown" }}")
+
+            Pair(cid, responseHex)
+        } catch (e: Exception) {
+            Log.e(TAG, "PHASE 4: Error in sendGenerateACToCard: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Extract CID (9F27, 1 byte) from a GENERATE AC response.
+     * Supports both Format 2 (tag 77 with explicit 9F27) and
+     * Format 1 (tag 80 where the first value byte is CID).
+     */
+    private fun extractCIDFromResponse(responseHex: String): String? {
+        val upper = responseHex.uppercase()
+
+        // Format 2 (tag 77): look for explicit tag 9F27
+        val idx9f27 = upper.indexOf("9F27")
+        if (idx9f27 >= 0) {
+            val lenIdx = idx9f27 + 4
+            if (lenIdx + 2 <= upper.length) {
+                val len = upper.substring(lenIdx, lenIdx + 2).toIntOrNull(16) ?: 0
+                if (len >= 1 && lenIdx + 2 + 2 <= upper.length) {
+                    return upper.substring(lenIdx + 2, lenIdx + 4)
+                }
+            }
+        }
+
+        // Format 1 (tag 80): first value byte is CID
+        val idx80 = upper.indexOf("80")
+        if (idx80 >= 0) {
+            val lenIdx = idx80 + 2
+            if (lenIdx + 2 <= upper.length) {
+                val len = upper.substring(lenIdx, lenIdx + 2).toIntOrNull(16) ?: 0
+                if (len >= 1 && lenIdx + 4 <= upper.length) {
+                    return upper.substring(lenIdx + 2, lenIdx + 4)
+                }
+            }
+        }
+        return null
     }
 
     // =====================================================================
@@ -1240,5 +1446,50 @@ class G8EMVReader(private val activity: Activity) : NfcAdapter.ReaderCallback {
             s += " "
         }
         return s
+    }
+
+    /**
+     * PHASE 4.1: Build a GENERATE AC response (Format 2 / tag 77) from a GPO response hex.
+     *
+     * VISA qVSDC cards generate the ARQC during GPO — they return 9F26 (AC), 9F27 (CID),
+     * 9F36 (ATC) and 9F10 (IAD) in the GPO template. A separate GENERATE AC command is
+     * not supported on these cards (returns SW 6A81).
+     *
+     * This function extracts 9F26/9F27/9F36/9F10 from the stored GPO response and wraps
+     * them in a Format-2 (tag 77) GENERATE AC response that the HCE layer can serve when
+     * the POS terminal eventually sends its own GENERATE AC command.
+     *
+     * Returns null if required tags are absent.
+     */
+    private fun buildARQCResponseFromGPO(gpoHex: String): String? {
+        return try {
+            // Strip trailing 9000 before parsing
+            val rawHex = if (gpoHex.uppercase().endsWith("9000"))
+                gpoHex.dropLast(4) else gpoHex
+            val tlv = parseTlv(hexToBytes(rawHex))
+
+            val arqc = findTagValue(tlv, byteArrayOf(0x9F.toByte(), 0x26.toByte())) ?: return null
+            val atc  = findTagValue(tlv, byteArrayOf(0x9F.toByte(), 0x36.toByte())) ?: return null
+            val cid  = findTagValue(tlv, byteArrayOf(0x9F.toByte(), 0x27.toByte()))
+            val iad  = findTagValue(tlv, byteArrayOf(0x9F.toByte(), 0x10.toByte()))
+
+            val cidHex   = if (cid != null) bytesToHex(cid) else "80" // default ARQC
+            val arqcHex  = bytesToHex(arqc)
+            val atcHex   = bytesToHex(atc)
+
+            // Build body: 9F27 + 9F36 + 9F26 [+ 9F10 if present]
+            val base = "9F2701${cidHex}9F3602${atcHex}9F2608${arqcHex}"
+            val body = if (iad != null) {
+                val iadHex    = bytesToHex(iad)
+                val iadLenHex = (iad.size).toString(16).uppercase().padStart(2, '0')
+                "${base}9F10${iadLenHex}${iadHex}"
+            } else base
+
+            val outerLen = (body.length / 2).toString(16).uppercase().padStart(2, '0')
+            "77${outerLen}${body}9000"
+        } catch (e: Exception) {
+            Log.w(TAG, "PHASE 4.1: buildARQCResponseFromGPO error: ${e.message}")
+            null
+        }
     }
 }

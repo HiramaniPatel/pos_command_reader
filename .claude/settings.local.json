@@ -6,7 +6,18 @@
       "Bash(flutter build:*)",
       "Bash(adb shell:*)",
       "Bash(adb uninstall:*)",
-      "Bash(flutter install:*)"
+      "Bash(flutter install:*)",
+      "Bash(wc:*)",
+      "Bash(python3 -c \"import docx; print\\('ok'\\)\")",
+      "Bash(pip3 install:*)",
+      "Bash(python3:*)",
+      "Bash(./gradlew :app:compileDebugKotlin)",
+      "Bash(./gradlew assembleDebug)",
+      "Bash(./android/gradlew -p android assembleDebug)",
+      "Bash(grep -v \"^$\")",
+      "Bash(grep -n \"companion object\\\\|^    }\\\\s*$\\\\|^    companion\" /Users/macminisrashtasoft/StudioProjects/pos_command_reader/android/app/src/main/kotlin/com/example/pos_command_reader/EMVHCEService.kt)",
+      "Bash(grep -n \"^    } // end companion\\\\|^    }$\" /Users/macminisrashtasoft/StudioProjects/pos_command_reader/android/app/src/main/kotlin/com/example/pos_command_reader/EMVHCEService.kt)",
+      "Bash(awk NR>=1640 && NR<=1660:*)"
     ]
   }
 }

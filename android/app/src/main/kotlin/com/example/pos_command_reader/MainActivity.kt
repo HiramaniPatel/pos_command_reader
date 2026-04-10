@@ -200,6 +200,24 @@ class MainActivity: FlutterActivity() {
                         result.error("SET_PARAMS_FAILED", e.message, null)
                     }
                 }
+                // PHASE 4: Full Read Mode — sends GENERATE AC to real card after READ_RECORDs.
+                // The real ARQC is single-use: the card's ATC increments on each call.
+                "enableFullReadMode" -> {
+                    try {
+                        g8Reader?.setFullReadMode(true)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("FULL_READ_ENABLE_FAILED", e.message, null)
+                    }
+                }
+                "disableFullReadMode" -> {
+                    try {
+                        g8Reader?.setFullReadMode(false)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("FULL_READ_DISABLE_FAILED", e.message, null)
+                    }
+                }
                 else -> {
                     result.notImplemented()
                 }

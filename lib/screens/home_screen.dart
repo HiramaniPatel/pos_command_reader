@@ -109,7 +109,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       debugPrint(
           'POS button will be: ${_hasStoredData ? 'ENABLED' : 'DISABLED'}');
       debugPrint('===================');
-
     });
   }
 
@@ -197,7 +196,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             const SizedBox(height: 4),
                             const Text(
                               'G8 EMV Reader',
-                              style: TextStyle(color: Colors.grey, fontSize: 12),
+                              style:
+                                  TextStyle(color: Colors.grey, fontSize: 12),
                               textAlign: TextAlign.center,
                             ),
                           ],
@@ -267,11 +267,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     children: [
                       Row(
                         children: [
-                          Icon(Icons.check_circle, size: 16, color: Colors.green),
+                          Icon(Icons.check_circle,
+                              size: 16, color: Colors.green),
                           const SizedBox(width: 8),
                           const Text(
                             'Card Data Ready',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 14),
                           ),
                         ],
                       ),
@@ -280,7 +282,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         'Type: ${_storedEMVData!['cardType'] ?? 'Unknown'} | '
                         'Responses: ${(_storedEMVData!['responses'] as Map?)?.length ?? 0} | '
                         'Stored: ${_storedEMVData!['timestamp'] ?? 'N/A'}',
-                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        style:
+                            const TextStyle(fontSize: 12, color: Colors.grey),
                       ),
                     ],
                   ),
